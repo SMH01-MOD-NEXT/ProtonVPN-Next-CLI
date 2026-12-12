@@ -192,6 +192,18 @@ func TestNetShieldStatsCountRejects(t *testing.T) {
 	}
 }
 
+func TestNetShieldStatsResetForNewSession(t *testing.T) {
+	stats := &netShieldStats{}
+	stats.record("DEBUG dns: match[0] rule_set=netshield-malware => reject")
+	stats.record("DEBUG dns: match[0] rule_set=netshield-ads => reject")
+	stats.reset()
+	for category, count := range stats.snapshot() {
+		if count != 0 {
+			t.Errorf("%s = %d after reset", category, count)
+		}
+	}
+}
+
 func TestPumpLogsCountsNetShieldWithoutLoggingDomains(t *testing.T) {
 	input := strings.Join([]string{
 		"DEBUG[0001] dns: exchange blocked-ads.example. IN A",
