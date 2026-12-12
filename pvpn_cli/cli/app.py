@@ -38,6 +38,8 @@ from pvpn_cli.cli.commands.servers import (
 )
 from pvpn_cli.cli.commands.settings import (
     do_awg_config,
+    do_bypass_event,
+    do_bypass_proxy,
     do_dns_config,
     do_gui_theme,
     do_port,
@@ -111,9 +113,34 @@ def run_cli(args_list=None):
 
     # set-bypass command
     bypass_parser = subparsers.add_parser("set-bypass", help="Set API Block Bypass strategy",
-        epilog="Available options:\n  0 or none       - Direct connection\n  1 or cloudflare - Cloudflare proxy\n  2 or netlify    - Netlify proxy\n  3 or deno       - Deno proxy",
+        epilog=("Available options:\n"
+                "  off         - Direct connection (disable the bypass)\n"
+                "  on          - Enable the bypass with the saved strategy\n"
+                "  cloudflare  - Cloudflare proxy\n"
+                "  event       - Temporary Event bypass (see bypass-event)\n"
+                "  mirrors     - Proton mirrors via DNS-over-HTTPS\n"
+                "  custom      - Your own SOCKS5/HTTPS proxy (see bypass-proxy)\n"
+                "  byedpi      - Coming soon\n\n"
+                "Legacy values 0-3 are still accepted (2/netlify now means cloudflare).\n"
+                "The bypass pauses automatically while any VPN is active."),
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    bypass_parser.add_argument("bypass", help="Bypass strategy (name or number)")
+    bypass_parser.add_argument("bypass", help="Bypass strategy (name or legacy number)")
+
+    bypass_proxy_parser = subparsers.add_parser("bypass-proxy",
+        help="Configure the custom SOCKS5/HTTPS proxy for Proton API requests")
+    bypass_proxy_parser.add_argument("host", help="Proxy host or IP address")
+    bypass_proxy_parser.add_argument("port", help="Proxy port (1-65535)")
+    bypass_proxy_parser.add_argument("--type", dest="proxy_type", choices=["socks", "http"], default="socks",
+        help="Proxy type (default: socks)")
+    bypass_proxy_parser.add_argument("--user", default="", help="Username (optional)")
+    bypass_proxy_parser.add_argument("--password", default=None,
+        help="Password (optional). Prompted when --user is set and this is omitted, "
+             "which keeps it out of the shell history")
+
+    bypass_event_parser = subparsers.add_parser("bypass-event", help="Manage the temporary Event API bypass")
+    bypass_event_parser.add_argument("action", choices=["refresh", "list", "select"],
+        help="refresh: check the mirrors; list: show cached bypasses; select: choose one")
+    bypass_event_parser.add_argument("event_id", nargs="?", help="Bypass id for 'select'")
 
     # set-mtu command
     mtu_parser = subparsers.add_parser("set-mtu", help="Set MTU size for VPN interface (default: 1280 for Wi-Fi compatibility)")
@@ -216,8 +243,11 @@ def run_cli(args_list=None):
     # autosetup command
     parser_autosetup = subparsers.add_parser("autosetup", help="Interactive auto-setup wizard (login, cert, servers, locale)")
     parser_autosetup.add_argument("--proxy-cf", action="store_true", help="Auto-select Cloudflare proxy")
-    parser_autosetup.add_argument("--proxy-netlify", action="store_true", help="Auto-select Netlify proxy")
-    parser_autosetup.add_argument("--proxy-deno", action="store_true", help="Auto-select Deno proxy")
+    parser_autosetup.add_argument("--proxy-mirrors", action="store_true", help="Auto-select Proton mirrors (DoH)")
+    parser_autosetup.add_argument("--proxy-event", action="store_true", help="Auto-select the temporary Event bypass")
+    parser_autosetup.add_argument("--proxy-netlify", action="store_true",
+        help="Deprecated: Netlify was retired, selects Cloudflare")
+    parser_autosetup.add_argument("--proxy-deno", action="store_true", help="Auto-select Deno proxy (legacy)")
     parser_autosetup.add_argument("--no-proxy", action="store_true", help="Auto-select Direct connection (No proxy)")
 
     # api-server command (for GUI mode)
@@ -315,6 +345,10 @@ def run_cli(args_list=None):
         do_connect(args.server, awg_param, args.port)
     elif args.command == "set-bypass":
         do_set_bypass(args.bypass)
+    elif args.command == "bypass-proxy":
+        do_bypass_proxy(args.host, args.port, args.proxy_type, args.user, args.password)
+    elif args.command == "bypass-event":
+        do_bypass_event(args.action, args.event_id)
     elif args.command == "status":
         do_status()
     elif args.command == "disconnect":
@@ -341,14 +375,16 @@ def run_cli(args_list=None):
         sys.exit(do_split_tunneling(args.action, args.value, args.item_type) or 0)
     elif args.command == "autosetup":
         proxy = None
-        if args.proxy_cf:
-            proxy = "1"
-        elif args.proxy_netlify:
-            proxy = "2"
+        if args.proxy_cf or args.proxy_netlify:
+            proxy = "cloudflare"
+        elif args.proxy_mirrors:
+            proxy = "mirrors"
+        elif args.proxy_event:
+            proxy = "event"
         elif args.proxy_deno:
-            proxy = "3"
+            proxy = "deno"
         elif args.no_proxy:
-            proxy = "0"
+            proxy = "off"
         do_autosetup(proxy)
     elif args.command == "novpn":
         if not args.cmd:

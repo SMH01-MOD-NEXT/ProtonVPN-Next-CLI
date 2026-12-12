@@ -14,6 +14,7 @@ from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
+from pvpn_cli import api_bypass
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
@@ -749,7 +750,8 @@ def get_current_status_dict():
 
         status_data = {
             "logged_in": logged_in,
-            "bypass": db.get_setting("api_bypass", "0"),
+            "bypass": api_bypass.status_value(db),
+            "bypass_enabled": api_bypass.is_enabled(db),
             "active_server": db.get_setting("active_server_name", ""),
             "connecting_server": status_state.get("connecting_server", ""),
             "real_ip": real_ip,
@@ -1087,25 +1089,75 @@ def get_locale():
     except Exception:
         return jsonify({"locale": "en_US"})
 
+def bypass_state_response(db, **extra):
+    payload = {"success": True, "bypass": api_bypass.state(db)}
+    payload.update(extra)
+    return jsonify(payload)
+
+
+def request_flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+@app.route("/api/settings/bypass", methods=["GET"])
+def get_bypass():
+    return bypass_state_response(Database())
+
+
 @app.route("/api/settings/bypass", methods=["POST"])
 def set_bypass():
+    """Body: {strategy?, enabled?}. Legacy clients may still send "0".."3"."""
     data = request.json or {}
-    strategy = data.get("strategy")
-    if strategy not in ["0", "1", "2", "3"]:
-        return jsonify({"success": False, "error": "Invalid strategy"}), 400
-
     db = Database()
-    db.set_setting("api_bypass", strategy)
+    try:
+        if data.get("strategy") is not None:
+            api_bypass.apply_choice(str(data["strategy"]), db)
+        if "enabled" in data:
+            api_bypass.set_enabled(request_flag(data["enabled"]), db)
+    except api_bypass.BypassError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    if (api_bypass.is_enabled(db) and api_bypass.get_strategy(db) == api_bypass.STRATEGY_EVENT
+            and not api_bypass.cached_events(db)):
+        api_bypass.refresh_event_bypass_async()
+    print(f"-> API Bypass changed to: {api_bypass.describe(db)}", flush=True)
+    notify_status_change()
+    return bypass_state_response(db, strategy=api_bypass.status_value(db))
 
-    strategy_names = {
-        "0": "Direct Connection",
-        "1": "Cloudflare Proxy",
-        "2": "Netlify Proxy",
-        "3": "Deno Proxy"
-    }
-    print(f"-> API Bypass strategy changed to: {strategy_names.get(strategy, strategy)}", flush=True)
 
-    return jsonify({"success": True, "strategy": strategy})
+@app.route("/api/settings/bypass/proxy", methods=["POST"])
+def set_bypass_proxy():
+    """Body: {host?, port?, type?, username?, password?}; omitted fields are kept."""
+    data = request.json or {}
+    db = Database()
+    try:
+        api_bypass.set_proxy_settings(data.get("host"), data.get("port"), data.get("type"),
+                                      data.get("username"), data.get("password"), db)
+    except api_bypass.BypassError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    return bypass_state_response(db)
+
+
+@app.route("/api/settings/bypass/event/refresh", methods=["POST"])
+def refresh_bypass_event():
+    """Checks the Event mirrors synchronously (at most 4 x 10 s)."""
+    result = api_bypass.refresh_event_bypass(Database())
+    print(f"-> Event bypass refresh: {result}", flush=True)
+    db = Database()
+    notify_status_change()
+    return bypass_state_response(db, result=result)
+
+
+@app.route("/api/settings/bypass/event/select", methods=["POST"])
+def select_bypass_event():
+    data = request.json or {}
+    db = Database()
+    if not api_bypass.select_event(str(data.get("id") or ""), db):
+        return jsonify({"success": False, "error": "selection_failed",
+                        "bypass": api_bypass.state(db)}), 400
+    print(f"-> Event bypass selected: {db.get_setting(api_bypass.KEY_EVENT_NAME, '')}", flush=True)
+    return bypass_state_response(db)
 
 PREDEFINED_DNS = {
     "cloudflare": "1.1.1.1, 1.0.0.1",

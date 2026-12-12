@@ -2,35 +2,129 @@
 
 import sys
 
+from pvpn_cli import api_bypass
 from pvpn_cli.database import Database
 from pvpn_cli.vpn import ProtonVpnApi
 
 from pvpn_cli.cli.colors import Colors
 
 
+EVENT_RESULT_MESSAGES = {
+    api_bypass.RESULT_UPDATED: "Address updated.",
+    api_bypass.RESULT_NOT_CONFIGURED: "The mirrors report no active bypass right now.",
+    api_bypass.RESULT_BLOCKED_OFFLINE: "No internet connection.",
+    api_bypass.RESULT_BLOCKED_VPN: "Turn off the third-party VPN to update the address.",
+    api_bypass.RESULT_UNREACHABLE: "Could not reach any mirror.",
+}
+BYPASS_OPTIONS_HINT = ("Available options: off, on, cloudflare, event, mirrors, custom "
+                       "(byedpi is coming soon)")
+PROXY_TYPE_LABELS = {api_bypass.PROXY_TYPE_SOCKS: "SOCKS5", api_bypass.PROXY_TYPE_HTTP: "HTTPS/HTTP"}
+
+
+def _print_event_result(result: str) -> bool:
+    color = Colors.OKGREEN if result == api_bypass.RESULT_UPDATED else Colors.WARNING
+    print(f"{color}[EVENT]{Colors.ENDC} {EVENT_RESULT_MESSAGES.get(result, result)}")
+    return result in (api_bypass.RESULT_UPDATED, api_bypass.RESULT_NOT_CONFIGURED)
+
+
+def _format_day(timestamp) -> str:
+    import datetime
+    return datetime.datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y")
+
+
+def _format_moment(timestamp) -> str:
+    import datetime
+    return datetime.datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y %H:%M")
+
+
+def _print_event_list(db) -> None:
+    event = api_bypass.state(db)["event"]
+    if not event["options"]:
+        print("No bypass published right now")
+    else:
+        print("Available bypasses:")
+        for option in event["options"]:
+            marker = "*" if option["id"] == event["selected_id"] else " "
+            if option["never_expires"]:
+                expiry = "No expiry date"
+            elif option["expires_at"] and option["expired"]:
+                expiry = f"Expired on {_format_day(option['expires_at'])}"
+            elif option["expires_at"]:
+                expiry = f"Works until {_format_day(option['expires_at'])}"
+            else:
+                expiry = ""
+            suffix = f" - {expiry}" if expiry else ""
+            print(f" {marker} {option['id']:<16} {option['name']}{suffix}")
+    if event["updated_at_ts"]:
+        print(f"Config published: {_format_moment(event['updated_at_ts'])}")
+    if event["last_sync"]:
+        print(f"Last check: {_format_moment(event['last_sync'] / 1000)}")
+    else:
+        print("Not checked yet")
+
+
 def do_set_bypass(bypass: str):
     db = Database()
-    bypass_lower = bypass.lower()
-    
-    mapping = {
-        "0": ("0", "Direct (vpn-api.proton.me)"),
-        "none": ("0", "Direct (vpn-api.proton.me)"),
-        "1": ("1", "Cloudflare Proxy (api.protonnext.qzz.io)"),
-        "cloudflare": ("1", "Cloudflare Proxy (api.protonnext.qzz.io)"),
-        "2": ("2", "Netlify Proxy (shimmering-stroopwafel-51675e.netlify.app)"),
-        "netlify": ("2", "Netlify Proxy (shimmering-stroopwafel-51675e.netlify.app)"),
-        "3": ("3", "Deno Proxy (protonvpn-next-web--main.smh01-mirrors.deno.net/api)"),
-        "deno": ("3", "Deno Proxy (protonvpn-next-web--main.smh01-mirrors.deno.net/api)")
-    }
-    
-    if bypass_lower not in mapping:
-        print(f"Invalid bypass option: {bypass}")
-        print("Available options: 0 (none), 1 (cloudflare), 2 (netlify), 3 (deno)")
+    try:
+        enabled, strategy = api_bypass.apply_choice(bypass, db)
+    except api_bypass.BypassError as exc:
+        print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} {exc}")
+        print(BYPASS_OPTIONS_HINT)
         sys.exit(1)
-        
-    val, desc = mapping[bypass_lower]
-    db.set_setting("api_bypass", val)
-    print(f"API Block Bypass set to: {desc}")
+    if enabled and strategy == api_bypass.STRATEGY_EVENT and not api_bypass.cached_events(db):
+        print("-> Fetching the list of Event bypasses...")
+        _print_event_result(api_bypass.refresh_event_bypass(db))
+    print(f"API Block Bypass set to: {api_bypass.describe(db)}")
+    if (enabled and strategy == api_bypass.STRATEGY_CUSTOM_PROXY
+            and not api_bypass.get_proxy_settings(db)["host"]):
+        print(f"{Colors.WARNING}[WARNING]{Colors.ENDC} No proxy configured yet. "
+              "Set it with: pvpn-next bypass-proxy HOST PORT [--type socks|http]")
+
+
+def do_bypass_proxy(host, port, proxy_type=None, username="", password=None):
+    """Stores the custom proxy. Credentials are replaced on every call."""
+    if username and password is None:
+        if sys.stdin.isatty():
+            import getpass
+            password = getpass.getpass("Proxy password: ")
+        else:
+            password = ""
+    db = Database()
+    try:
+        proxy = api_bypass.set_proxy_settings(host, port, proxy_type, username or "",
+                                              password or "", db)
+    except api_bypass.BypassError as exc:
+        print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} {exc}")
+        sys.exit(1)
+    auth = " with authentication" if proxy["username"] else ""
+    print(f"{Colors.OKGREEN}[SUCCESS]{Colors.ENDC} Custom proxy set to "
+          f"{PROXY_TYPE_LABELS[proxy['type']]} {proxy['host']}:{proxy['port']}{auth}.")
+    if not api_bypass.is_enabled(db) or api_bypass.get_strategy(db) != api_bypass.STRATEGY_CUSTOM_PROXY:
+        print("Use it for Proton API requests with: pvpn-next set-bypass custom")
+
+
+def do_bypass_event(action: str, event_id: str = None):
+    db = Database()
+    if action == "refresh":
+        print("-> Checking mirrors...")
+        ok = _print_event_result(api_bypass.refresh_event_bypass(db))
+        _print_event_list(db)
+        if not ok:
+            sys.exit(1)
+    elif action == "list":
+        _print_event_list(db)
+    elif action == "select":
+        if not event_id:
+            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Bypass id required: pvpn-next bypass-event select ID")
+            sys.exit(1)
+        if not api_bypass.select_event(event_id, db):
+            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Could not select Event. "
+                  "Check its configuration or refresh the available bypasses.")
+            sys.exit(1)
+        name = db.get_setting(api_bypass.KEY_EVENT_NAME, "") or event_id
+        print(f"{Colors.OKGREEN}[SUCCESS]{Colors.ENDC} Selected bypass: {name}")
+        if not api_bypass.is_enabled(db) or api_bypass.get_strategy(db) != api_bypass.STRATEGY_EVENT:
+            print("Use it for Proton API requests with: pvpn-next set-bypass event")
 
 
 def do_set_awg(params: str):

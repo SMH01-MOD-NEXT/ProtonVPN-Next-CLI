@@ -117,15 +117,8 @@ def do_status():
     else:
         print("[Auth]   Status:  NOT LOGGED IN")
     
-    bypass_val = db.get_setting("api_bypass", "0")
-    bypass_map = {
-        "0": "Direct (vpn-api.proton.me)",
-        "1": "Cloudflare Proxy (api.protonnext.qzz.io)",
-        "2": "Netlify Proxy (shimmering-stroopwafel-51675e.netlify.app)",
-        "3": "Deno Proxy (protonvpn-next-web--main.smh01-mirrors.deno.net/api)"
-    }
-    bypass_desc = bypass_map.get(bypass_val, "Unknown")
-    print(f"[Network] Bypass: {bypass_desc}")
+    from pvpn_cli import api_bypass
+    print(f"[Network] Bypass: {api_bypass.describe(db)}")
     
     if session and session.get("wg_certificate"):
         import datetime

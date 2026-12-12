@@ -28,15 +28,16 @@ def do_autosetup(proxy_override=None):
         print("Select an API bypass strategy:")
         print("0. None (Direct Connection)")
         print("1. Cloudflare Proxy (--proxy-cf)")
-        print("2. Netlify Proxy (--proxy-netlify)")
-        print("3. Deno Proxy (--proxy-deno)")
-        
+        print("2. Proton Mirrors via DoH (--proxy-mirrors)")
+        print("3. Event - temporary bypass (--proxy-event)")
+        print("   Own SOCKS5/HTTPS proxy: 'pvpn-next bypass-proxy HOST PORT', then 'pvpn-next set-bypass custom'")
+        print("   ByeDPI: coming soon")
+        choices = {"0": "off", "1": "cloudflare", "2": "mirrors", "3": "event"}
+
         while True:
-            choice = input("\nEnter your choice (0-3) [0]: ").strip()
-            if not choice:
-                choice = "0"
-            if choice in ["0", "1", "2", "3"]:
-                do_set_bypass(choice)
+            choice = input("\nEnter your choice (0-3) [0]: ").strip() or "0"
+            if choice in choices:
+                do_set_bypass(choices[choice])
                 break
             print("Invalid choice. Please enter a number between 0 and 3.")
 
