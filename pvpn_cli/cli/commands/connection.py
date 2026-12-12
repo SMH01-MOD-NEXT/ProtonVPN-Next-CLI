@@ -267,6 +267,16 @@ def do_connect(server_name: str, awg_str: str, port=None):
     
     config = "\n".join(config_lines) + "\n"
     
+    # NetShield: the engine rejects DNS queries listed in these rule sets.
+    from pvpn_cli import netshield
+    netshield_sets = netshield.active_rule_sets(db)
+    config += netshield.engine_section(netshield_sets)
+    if netshield.is_enabled(db):
+        if netshield_sets:
+            print(f"-> NetShield active: {', '.join(category for category, _ in netshield_sets)}")
+        else:
+            print("[WARNING] NetShield is on, but no filter lists are downloaded yet. Run 'netshield update'.")
+
     # Add delimiter to config for safety
     config += "---END---\n"
     

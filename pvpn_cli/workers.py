@@ -126,6 +126,20 @@ class BackgroundWorkers:
                 print(f"[Daemon] [ERROR] IP Checker exception: {e}")
                 time.sleep(2)
 
+    def refresh_netshield(self):
+        """Keep NetShield lists fresh; a failed source keeps its previous list."""
+        from pvpn_cli import netshield
+        if not netshield.update_due(self.db):
+            return
+        try:
+            result = netshield.update_lists(self.db)
+        except netshield.NetShieldError as e:
+            print(f"[Daemon] [WARNING] NetShield update failed: {e}")
+            return
+        print(f"[Daemon] NetShield lists updated: {result['domain_count']} domains")
+        for category, reason in sorted(result["failures"].items()):
+            print(f"[Daemon] [WARNING] NetShield {category} list kept: {reason}")
+
     def start(self):
         print(f"[Daemon] Started background workers (PID: {os.getpid()})")
         
@@ -163,6 +177,8 @@ class BackgroundWorkers:
                     
                 # Check certificate (dynamically based on DB value)
                 self.check_certificate()
+
+                self.refresh_netshield()
             except Exception as e:
                 print(f"[Daemon] [ERROR] Unexpected exception in main loop: {e}")
                 
