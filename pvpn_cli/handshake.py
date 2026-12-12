@@ -12,9 +12,13 @@ so that the CLI, the local API and the GUI all agree on what "connected" means.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
+import sys
 import time
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 # Verification modes exposed in the UI.  "disabled" keeps the historical
 # behaviour (interface presence only), "handshake" requires a real handshake.
@@ -30,6 +34,12 @@ MAX_TIMEOUT_SECONDS = 30
 
 SETTING_MODE = "connection_verification_mode"
 SETTING_TIMEOUT = "handshake_timeout_seconds"
+
+# How often a fresh tunnel is handed a packet while its first handshake is awaited.
+TUNNEL_NUDGE_INTERVAL = 1.0
+
+# A DNS query for the root zone (NS): harmless, answered by any resolver.
+_ROOT_NS_QUERY = b"\x50\x56\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x01"
 
 # Reconnect attempts performed by a single connect command before giving up.
 MAX_CONNECT_ATTEMPTS = 3
@@ -162,10 +172,18 @@ def wait_for_handshake(
     poll_interval: float = 0.2,
     monotonic=time.monotonic,
     sleep=time.sleep,
+    nudge: Optional[Callable[[], object]] = None,
+    nudge_interval: float = TUNNEL_NUDGE_INTERVAL,
 ) -> bool:
-    """Wait until the peer answers a handshake or the deadline expires."""
+    """Wait until the peer answers a handshake or the deadline expires.
+
+    The optional nudge callback runs right away and then every nudge_interval
+    seconds while no answer has arrived, so an idle tunnel still starts a
+    handshake.
+    """
     deadline = monotonic() + max(0.0, float(timeout))
     baseline = max(0, int(baseline_successes))
+    next_nudge = None
     while True:
         counters = count_handshake_events(log_path)
         if counters.successes < baseline:
@@ -174,9 +192,59 @@ def wait_for_handshake(
             baseline = 0
         if counters.successes > baseline:
             return True
-        if monotonic() >= deadline:
+        now = monotonic()
+        if now >= deadline:
             return False
+        if nudge is not None and (next_nudge is None or now >= next_nudge):
+            try:
+                nudge()
+            except Exception:
+                pass
+            next_nudge = now + max(float(poll_interval), float(nudge_interval))
         sleep(poll_interval)
+
+
+def nudge_tunnel(dns_ips, iface: str = "awg0", socket_factory=socket.socket, platform_name: str = sys.platform) -> bool:
+    """Queue one packet inside the tunnel so the engine starts a handshake.
+
+    WireGuard only initiates a handshake when it has something to send. With
+    split tunneling in include mode nothing but the selected items uses the
+    tunnel, so a fresh connection stayed silent until the deadline and every
+    attempt was reported as a server that never answered. A root-zone DNS
+    query to the tunnel resolver, bound to the tunnel interface, is that first
+    packet. Without the binding the query could leave through the physical
+    interface, so nothing is sent when the binding is refused.
+    """
+    if not str(platform_name).startswith("linux"):
+        return False
+    target = None
+    for raw in str(dns_ips or "").split(","):
+        try:
+            address = ipaddress.ip_address(raw.strip())
+        except ValueError:
+            continue
+        if address.version == 4:
+            target = str(address)
+            break
+    if target is None:
+        return False
+    try:
+        sock = socket_factory(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return False
+    try:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_BINDTODEVICE", 25), iface.encode() + b"\0")
+        except OSError:
+            return False
+        sock.setblocking(False)
+        try:
+            sock.sendto(_ROOT_NS_QUERY, (target, 53))
+        except OSError:
+            return False
+        return True
+    finally:
+        sock.close()
 
 
 class HandshakeTracker:

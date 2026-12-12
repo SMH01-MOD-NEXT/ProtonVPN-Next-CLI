@@ -26,6 +26,7 @@ from pvpn_cli.handshake import (
     is_handshake_success,
     normalize_mode,
     normalize_timeout,
+    nudge_tunnel,
     reset_log,
     wait_for_handshake,
 )
@@ -221,6 +222,96 @@ class HandshakeTrackerTest(unittest.TestCase):
         tracker.update(HandshakeCounters(4, 4), now=0.0)
         self.assertEqual(tracker.update(HandshakeCounters(1, 0), now=1.0), HEALTH_PENDING)
         self.assertFalse(tracker.verified)
+
+
+
+class WaitNudgeTest(unittest.TestCase):
+    """An idle tunnel (include-mode split tunneling) must still be handed packets."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.log_path = os.path.join(self.directory.name, "awg.log")
+        self.write(ATTEMPT_LINE)
+
+    def write(self, *lines):
+        with open(self.log_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def wait(self, nudge, timeout=3):
+        clock = {"now": 0.0}
+        result = wait_for_handshake(
+            self.log_path,
+            timeout,
+            poll_interval=0.5,
+            sleep=lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
+            monotonic=lambda: clock["now"],
+            nudge=lambda: nudge(clock["now"]),
+            nudge_interval=1.0,
+        )
+        return result
+
+    def test_idle_tunnel_is_nudged_every_interval_until_the_deadline(self):
+        nudges = []
+        self.assertFalse(self.wait(nudges.append))
+        self.assertEqual(nudges, [0.0, 1.0, 2.0])
+
+    def test_answered_handshake_is_not_nudged(self):
+        self.write(ATTEMPT_LINE, SUCCESS_LINE)
+        nudges = []
+        self.assertTrue(self.wait(nudges.append))
+        self.assertEqual(nudges, [])
+
+    def test_failing_nudge_does_not_abort_the_wait(self):
+        def refuse(_now):
+            raise OSError("network is unreachable")
+
+        self.assertFalse(self.wait(refuse, timeout=1))
+
+
+class TunnelNudgeTest(unittest.TestCase):
+    class FakeSocket:
+        def __init__(self, refuse_bind=False):
+            self.refuse_bind = refuse_bind
+            self.options = []
+            self.sent = []
+            self.closed = False
+
+        def setsockopt(self, level, option, value):
+            if self.refuse_bind:
+                raise PermissionError("binding refused")
+            self.options.append((level, option, value))
+
+        def setblocking(self, flag):
+            pass
+
+        def sendto(self, payload, address):
+            self.sent.append((payload, address))
+
+        def close(self):
+            self.closed = True
+
+    def nudge(self, dns_ips, sock, platform_name="linux"):
+        return nudge_tunnel(dns_ips, socket_factory=lambda family, kind: sock, platform_name=platform_name)
+
+    def test_query_goes_to_the_first_ipv4_resolver_through_the_tunnel(self):
+        sock = self.FakeSocket()
+        self.assertTrue(self.nudge("2606:4700:4700::1111, 10.2.0.1, 1.1.1.1", sock))
+        self.assertEqual([address for _payload, address in sock.sent], [("10.2.0.1", 53)])
+        self.assertEqual(sock.options[0][2], b"awg0\0")
+        self.assertTrue(sock.closed)
+
+    def test_nothing_is_sent_when_the_interface_binding_is_refused(self):
+        sock = self.FakeSocket(refuse_bind=True)
+        self.assertFalse(self.nudge("10.2.0.1", sock))
+        self.assertEqual(sock.sent, [])
+        self.assertTrue(sock.closed)
+
+    def test_other_platforms_and_unusable_resolvers_are_skipped(self):
+        sock = self.FakeSocket()
+        self.assertFalse(self.nudge("10.2.0.1", sock, platform_name="win32"))
+        self.assertFalse(self.nudge("2606:4700:4700::1111, bogus", sock))
+        self.assertEqual(sock.sent, [])
 
 
 if __name__ == "__main__":

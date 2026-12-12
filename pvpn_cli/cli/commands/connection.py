@@ -346,6 +346,7 @@ def do_connect(server_name: str, awg_str: str, port=None):
         MAX_CONNECT_ATTEMPTS,
         MODE_DISABLED,
         count_handshake_events,
+        nudge_tunnel,
         read_settings,
         reset_log,
         wait_for_handshake,
@@ -380,7 +381,10 @@ def do_connect(server_name: str, awg_str: str, port=None):
                 break
 
             print(f"-> Waiting up to {handshake_timeout}s for the AmneziaWG handshake...", flush=True)
-            if wait_for_handshake(log_path, handshake_timeout, baseline_successes):
+            # Include-mode split tunneling leaves the tunnel idle, and an idle
+            # tunnel never starts a handshake on its own.
+            if wait_for_handshake(log_path, handshake_timeout, baseline_successes,
+                                  nudge=lambda: nudge_tunnel(dns_ips)):
                 print(f"{Colors.OKGREEN}-> Handshake confirmed. The tunnel is verified.{Colors.ENDC}", flush=True)
                 break
 
