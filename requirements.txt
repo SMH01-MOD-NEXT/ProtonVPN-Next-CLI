@@ -5,4 +5,4 @@ psutil
 flask
 flask-cors
 setuptools
-sentry-sdk
+sentry-sdk>=2.0,<3

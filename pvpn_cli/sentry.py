@@ -1,12 +1,19 @@
-import sentry_sdk
-from sentry_sdk.integrations import DidNotEnable
+import os
+import sys
+
+try:
+    import sentry_sdk
+    from sentry_sdk.integrations import DidNotEnable
+except ImportError:
+    # Crash reporting is optional: a build without sentry-sdk must still start.
+    sentry_sdk = None
+    DidNotEnable = Exception
 
 try:
     from sentry_sdk.integrations.flask import FlaskIntegration
 except (ImportError, DidNotEnable):
     # Flask only backs the GUI API server; the CLI has to start without it.
     FlaskIntegration = None
-import os
 
 SENSITIVE_KEYS = {
     "AccessToken", "RefreshToken", "Password", "password",
@@ -65,6 +72,35 @@ def before_send(event, hint):
 
     return event
 
+# What the SDK may collect on its own. We scrub request data in before_send, so
+# keep automatic collection of user identity, cookies and bodies off.
+PRIVATE_DATA_COLLECTION = {"user_info": False, "http_bodies": []}
+
+
+def _supported_options():
+    """Option names the installed sentry-sdk accepts, or None if unknown."""
+    try:
+        from sentry_sdk.consts import DEFAULT_OPTIONS
+    except Exception:
+        return None
+    return DEFAULT_OPTIONS
+
+
+def privacy_options(supported):
+    """Options that disable automatic PII collection for this SDK version.
+
+    sentry-sdk 2.x takes send_default_pii=False. sentry-sdk 3.x dropped that
+    option in favour of data_collection and raises TypeError on unknown options.
+    """
+    if not supported:
+        return {}
+    if "send_default_pii" in supported:
+        return {"send_default_pii": False}
+    if "data_collection" in supported:
+        return {"data_collection": dict(PRIVATE_DATA_COLLECTION)}
+    return {}
+
+
 def init_sentry(dsn=None):
     if not dsn:
         dsn = "https://96860d53cda2f7921ea1e3c91750d17b@o4511097624199168.ingest.de.sentry.io/4511723918196816"
@@ -72,13 +108,25 @@ def init_sentry(dsn=None):
     # Disable Sentry in dev if desired, but user specifically asked for it.
     # We can check environment variable to skip it if needed.
     if os.environ.get("PVPN_DISABLE_SENTRY") == "1":
-        return
+        return False
 
-    sentry_sdk.init(
+    if sentry_sdk is None:
+        return False
+
+    options = dict(
         dsn=dsn,
         integrations=[FlaskIntegration()] if FlaskIntegration else [],
         before_send=before_send,
         traces_sample_rate=0.1, # 10% for performance monitoring
-        send_default_pii=False, # We handle it manually via before_send
-        release="1.0.0"
+        release="1.0.0",
     )
+    options.update(privacy_options(_supported_options()))
+
+    try:
+        sentry_sdk.init(**options)
+    except Exception as e:
+        # Crash reporting must never take the app down with it: an SDK update
+        # that rejects an option used to kill the backend before it started.
+        print(f"[WARNING] Crash reporting disabled: {e}", file=sys.stderr)
+        return False
+    return True
