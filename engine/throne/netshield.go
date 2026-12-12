@@ -123,6 +123,14 @@ func (s *netShieldStats) record(line string) bool {
 	return true
 }
 
+// reset starts a new count when the engine receives a new tunnel over IPC,
+// so the GUI shows numbers for the current session only.
+func (s *netShieldStats) reset() {
+	for i := range s.counts {
+		s.counts[i].Store(0)
+	}
+}
+
 func (s *netShieldStats) snapshot() map[string]uint64 {
 	out := make(map[string]uint64, len(netShieldCategories))
 	for i, category := range netShieldCategories {

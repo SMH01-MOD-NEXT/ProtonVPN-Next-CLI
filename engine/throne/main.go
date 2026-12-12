@@ -146,6 +146,7 @@ func serveIPC(e *engine, opts engineOptions, quit chan<- os.Signal) {
 				conn.Write([]byte("ERROR: " + err.Error() + "\n"))
 				return
 			}
+			blockStats.reset()
 			fmt.Fprintf(os.Stderr, "[Engine] Configuration updated via IPC. Interface UP.\n")
 			conn.Write([]byte("OK\n"))
 		}(conn)
