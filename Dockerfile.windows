@@ -1,12 +1,15 @@
 # Stage 1: Build the Go engine for Windows
 FROM golang:alpine AS engine-builder
 ARG NPROCS=1
+RUN apk add --no-cache git bash
 WORKDIR /src
-# Copy engine source
+# The engine is built inside Throne's core module (third_party/Throne, a git
+# submodule: run `git submodule update --init` before building the image).
 COPY engine/ /src/engine/
+COPY scripts/engine-go.sh /src/scripts/engine-go.sh
+COPY third_party/Throne/ /src/third_party/Throne/
+RUN GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
 WORKDIR /src/engine
-RUN apk add --no-cache git
-RUN GOOS=windows GOARCH=amd64 go build -p ${NPROCS} -ldflags="-s -w" -trimpath -o pvpn-engine.exe helper.go setup_windows.go
 # Split-tunneling helper: intercepts per-application traffic with WinDivert.
 RUN GOOS=windows GOARCH=amd64 go build -p ${NPROCS} -ldflags="-s -w" -trimpath -o pvpn-split.exe ./splitter
 

@@ -26,7 +26,7 @@ make build-linux-bin
 ```
 
 **What this does**:
-1. Compiles the Go engine (`engine/setup_linux.go`, `engine/helper.go`) into an ELF binary `pvpn-engine`.
+1. Compiles the Go engine (`engine/throne/`, built on the Throne core in the `third_party/Throne` submodule by `scripts/engine-go.sh`) into an ELF binary `pvpn-engine`. Run `git submodule update --init` first.
 2. Creates a Python virtual environment (`.venv`).
 3. Installs `pyinstaller` inside the virtual environment.
 4. Bundles the Python scripts and the `pvpn-engine` binary into a single standalone executable using `pyinstaller --onefile`.

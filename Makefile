@@ -14,12 +14,17 @@ DESTDIR ?=
 LIBDIR ?= $(PREFIX)/lib/pvpn-next
 BINDIR ?= $(PREFIX)/bin
 
-.PHONY: all build install clean windivert build-split-windows
+.PHONY: all build engine-test install clean windivert build-split-windows
 
 all: build
 
 build:
-	cd engine && $(LINUX_GO_BUILD_CMD) -o pvpn-engine helper.go setup_linux.go
+	GOOS=linux bash scripts/engine-go.sh build engine/pvpn-engine
+
+# Unit tests plus local AmneziaWG/WireGuard tunnel tests of the Throne engine.
+engine-test:
+	bash scripts/engine-go.sh vet
+	bash scripts/engine-go.sh test -count=1
 
 # Download the signed WinDivert driver used by the split-tunneling helper.
 # Skipped silently when the files are already in place.
@@ -34,7 +39,7 @@ build-windows-docker:
 	-docker run --rm -v $$(pwd):/app -w /app alpine chown -R $$(id -u):$$(id -g) dist/ build/ *.spec 2>/dev/null
 
 build-windows:
-	cd engine && GOOS=windows GOARCH=amd64 $(GO_BUILD_CMD) -o pvpn-engine.exe helper.go setup_windows.go
+	GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
 	$(MAKE) build-split-windows
 	python3 -m venv .venv
 	./.venv/bin/python -m ensurepip --upgrade
@@ -43,7 +48,7 @@ build-windows:
 	./.venv/bin/python -m PyInstaller --noconfirm --onedir --name pvpn-next --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe:engine" --add-data "engine/wintun.dll:engine" --add-data "engine/pvpn-split.exe:engine" --add-data "engine/WinDivert.dll:engine" --add-data "engine/WinDivert64.sys:engine" --collect-submodules pvpn_cli.split pvpn-next
 
 build-linux-bin:
-	cd engine && $(LINUX_GO_BUILD_CMD) -o pvpn-engine helper.go setup_linux.go
+	GOOS=linux bash scripts/engine-go.sh build engine/pvpn-engine
 	python3 -m venv .venv
 	./.venv/bin/python -m ensurepip --upgrade
 	./.venv/bin/python -m pip install pyinstaller
