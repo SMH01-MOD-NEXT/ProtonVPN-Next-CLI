@@ -59,6 +59,47 @@ def open_regular_no_follow(path: str, flags: int, mode: str, permissions: int = 
         raise
 
 
+def linux_dns_setup_script(awg_iface: str, iface: str, dns_list: list, resolv_conf: str = "/etc/resolv.conf") -> str:
+    """Shell snippet (run as root) that sends DNS into the tunnel on Linux.
+
+    It takes the first resolver stack that works on this machine:
+      1. systemd-resolved: per-link DNS on the tunnel plus the catch-all
+         routing domain.
+      2. resolvconf (openresolv, e.g. NixOS without resolved): the tunnel DNS
+         becomes the exclusive nameserver set until teardown removes it.
+      3. neither (minimal distros, containers): the resolvers listed in
+         resolv.conf are routed into the tunnel, where the engine hijacks
+         port 53 and answers through the tunnel DNS.
+    resolvectl can be installed while resolved is stopped, so a branch is
+    taken only when its command succeeds. Plain POSIX sh: dash has no [[ ]].
+    """
+    tun = shlex.quote(awg_iface)
+    dns_ips_space = " ".join(shlex.quote(ip) for ip in dns_list)
+    tunnel_dns_routes = "\n".join(
+        f"    ip route add {shlex.quote(ip + '/32')} dev {tun} 2>/dev/null || true"
+        for ip in dns_list if ":" not in ip
+    ) or "    :"
+    return f"""
+PHYSICAL_DNS=""
+if command -v resolvectl >/dev/null 2>&1 && resolvectl dns {tun} {dns_ips_space} >/dev/null 2>&1; then
+    resolvectl domain {tun} ~\\.
+    PHYSICAL_DNS=$(resolvectl status {shlex.quote(iface)} 2>/dev/null | grep 'DNS Servers' | awk '{{print $3, $4, $5}}')
+elif command -v resolvconf >/dev/null 2>&1 && printf 'nameserver %s\\n' {dns_ips_space} | resolvconf -a {tun} -m 0 -x >/dev/null 2>&1; then
+    # Include-mode split tunneling keeps the physical default route, so the
+    # tunnel DNS needs its own routes to stay inside the tunnel.
+{tunnel_dns_routes}
+else
+    PHYSICAL_DNS=$(sed -n 's/^[[:space:]]*nameserver[[:space:]][[:space:]]*\\([0-9][0-9.]*\\).*/\\1/p' {shlex.quote(resolv_conf)} 2>/dev/null)
+fi
+for ip in $PHYSICAL_DNS; do
+    case "$ip" in
+        127.*|*:*) ;;
+        *) ip route add "$ip/32" dev {tun} 2>/dev/null || true ;;
+    esac
+done
+"""
+
+
 def launch_linux_engine(engine_path: str, dns_ips: str, config_path: str, log_path: str, client_log_path: str):
     """Launch the engine with argv and pre-opened safe files, never a root shell."""
     with open_regular_no_follow(config_path, os.O_RDONLY, "rb") as config_file, \
@@ -146,6 +187,20 @@ class RoutingManager:
         if self.elevate_cmd:
             return [self.elevate_cmd] + cmd
         return cmd
+
+    def _run_quiet(self, cmd: list) -> None:
+        """Best-effort cleanup step: a tool that is not installed must not
+        abort the rest of the teardown."""
+        try:
+            subprocess.run(self._elevate(cmd), capture_output=True)
+        except OSError:
+            pass
+
+    def _release_resolvconf(self, iface: str) -> None:
+        """Drop the nameservers the DNS setup script handed to resolvconf."""
+        if self.is_windows or not shutil.which("resolvconf"):
+            return
+        self._run_quiet(["resolvconf", "-d", iface, "-f"])
 
     def _run_cmd(self, cmd: list, silent: bool = False) -> str:
         try:
@@ -283,7 +338,7 @@ class RoutingManager:
         except Exception:
             pass
         
-        state = {"vpn_ip": vpn_ip, "gw": None, "iface": None, "os": sys.platform, "ips": exclude_ips, "exclude_lan": exclude_lan, "cgroup_created": False, "dns_list": dns_list}
+        state = {"vpn_ip": vpn_ip, "gw": None, "iface": None, "os": sys.platform, "ips": exclude_ips, "exclude_lan": exclude_lan, "cgroup_created": False, "dns_list": dns_list, "tun_iface": awg_iface}
         
         if self.is_windows:
             gw, phys_idx, phys_ip = self._get_windows_default_gateway()
@@ -426,24 +481,9 @@ class RoutingManager:
                 json.dump(state, f)
             client_log_path = log_path.replace("awg.log", "client.log")
             
-            dns_setup_script = ""
-            if dns_list:
-                dns_ips_space = " ".join(shlex.quote(ip) for ip in dns_list)
-                dns_setup_script = f"""
-if command -v resolvectl >/dev/null 2>&1; then
-    resolvectl dns {shlex.quote(awg_iface)} {dns_ips_space}
-    resolvectl domain {shlex.quote(awg_iface)} ~\\.
-    PHYSICAL_DNS=$(resolvectl status {shlex.quote(iface)} 2>/dev/null | grep 'DNS Servers' | awk '{{print $3, $4, $5}}')
-else
-    PHYSICAL_DNS=$(grep -Eo '[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' /etc/resolv.conf 2>/dev/null)
-fi
-
-for ip in $PHYSICAL_DNS; do
-    if [[ "$ip" != 127.* ]]; then
-        ip route add "$ip/32" dev {shlex.quote(awg_iface)} 2>/dev/null || true
-    fi
-done
-"""
+            dns_setup_script = (
+                linux_dns_setup_script(awg_iface, iface, dns_list) if dns_list else ""
+            )
                     
             if not engine_running:
                 engine_path = stage_frozen_engine(engine_path)
@@ -707,6 +747,11 @@ echo "-> VPN is running in the background. Use 'disconnect' to stop."
         if not keep_killswitch:
             self._release_killswitch()
 
+        # Like the kill switch, the tunnel nameservers go even when
+        # routing_state.json is lost, so a crash cannot leave resolv.conf
+        # pointing into a dead tunnel. A reconnect adds them again.
+        self._release_resolvconf("awg0")
+
         if not os.path.exists(self.state_file):
             return
             
@@ -740,15 +785,21 @@ echo "-> VPN is running in the background. Use 'disconnect' to stop."
                 gw = state.get("gw")
                 iface = state.get("iface")
                 if gw and iface:
-                    subprocess.run(self._elevate(["ip", "route", "del", vpn_ip, "via", gw, "dev", iface]), capture_output=True)
+                    self._run_quiet(["ip", "route", "del", vpn_ip, "via", gw, "dev", iface])
+
+                tun_iface = state.get("tun_iface")
+                if tun_iface and tun_iface != "awg0":
+                    self._release_resolvconf(tun_iface)
 
                 # Objects created by builds that predate the split subsystem.
-                subprocess.run(self._elevate(["iptables", "-t", "mangle", "-D", "OUTPUT", "-m", "cgroup", "--path", "protonvpn_exclude", "-j", "MARK", "--set-mark", "51820"]), capture_output=True)
-                subprocess.run(self._elevate(["ip", "rule", "del", "fwmark", "51820", "table", "200"]), capture_output=True)
-                subprocess.run(self._elevate(["rmdir", "/sys/fs/cgroup/protonvpn_exclude"]), capture_output=True)
+                # nftables-only systems have no iptables binary at all.
+                if shutil.which("iptables"):
+                    self._run_quiet(["iptables", "-t", "mangle", "-D", "OUTPUT", "-m", "cgroup", "--path", "protonvpn_exclude", "-j", "MARK", "--set-mark", "51820"])
+                self._run_quiet(["ip", "rule", "del", "fwmark", "51820", "table", "200"])
+                self._run_quiet(["rmdir", "/sys/fs/cgroup/protonvpn_exclude"])
                 
-                subprocess.run(self._elevate(["ip", "route", "del", "0.0.0.0/1"]), capture_output=True)
-                subprocess.run(self._elevate(["ip", "route", "del", "128.0.0.0/1"]), capture_output=True)
+                self._run_quiet(["ip", "route", "del", "0.0.0.0/1"])
+                self._run_quiet(["ip", "route", "del", "128.0.0.0/1"])
             
             if os.path.exists(self.state_file):
                 os.remove(self.state_file)
