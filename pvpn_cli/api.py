@@ -15,6 +15,7 @@ from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
 from pvpn_cli import api_bypass
+from pvpn_cli import netshield
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
@@ -774,6 +775,7 @@ def get_current_status_dict():
             "handshake_verified": handshake_state["verified"],
             "kill_switch": db.get_setting("kill_switch", "false") == "true",
             "kill_switch_blocking": kill_switch_blocking(db, current_state),
+            "netshield": netshield_status(db, current_state),
             "os": sys.platform
         }
 
@@ -1239,11 +1241,141 @@ def current_custom_dns(db):
 
 # Settings that exist on Android and are now backed by the Throne core. Values are stored as
 # strings like the rest of the settings table; defaults mirror SettingsManager.kt.
+# Block counts come from the engine over IPC; the GUI polls status often, so cache them briefly.
+NETSHIELD_STATS_TTL_SECONDS = 2.0
+netshield_stats_cache = {"lock": threading.Lock(), "at": 0.0, "counts": None}
+
+
+def netshield_status(db, vpn_state):
+    """NetShield summary for /api/status; stats only while a tunnel is up."""
+    enabled = netshield.is_enabled(db)
+    summary = {"enabled": enabled, "level": netshield.current_level(db), "stats": None}
+    if not enabled or vpn_state != "CONNECTED":
+        return summary
+    with netshield_stats_cache["lock"]:
+        now = time.monotonic()
+        if now - netshield_stats_cache["at"] >= NETSHIELD_STATS_TTL_SECONDS:
+            netshield_stats_cache["counts"] = netshield.engine_block_counts(timeout=0.3)
+            netshield_stats_cache["at"] = now
+        counts = netshield_stats_cache["counts"]
+    if counts is not None:
+        summary["stats"] = netshield.stats_summary(counts)
+    return summary
+
+
+def start_netshield_update():
+    """Refresh the lists in the background; returns False when one is already running."""
+    return netshield.start_background_update(Database, notify_status_change)
+
+
+def netshield_response(db, status=200, **extra):
+    payload = {"success": True, "netshield": netshield.state_payload(db)}
+    payload.update(extra)
+    return jsonify(payload), status
+
+
+def netshield_error(message, status=400):
+    return jsonify({"success": False, "error": message}), status
+
+
+@app.route("/api/netshield", methods=["GET"])
+def get_netshield():
+    db = Database()
+    if netshield.update_due(db):
+        start_netshield_update()
+    return netshield_response(db)
+
+
+@app.route("/api/netshield", methods=["POST"])
+def update_netshield():
+    db = Database()
+    data = request.json or {}
+    level = None
+    enabled = None
+    if "level" in data:
+        level = normalize_parity_value("netshield_level", data["level"])
+        if level is None:
+            return netshield_error("Invalid NetShield level")
+    if "enabled" in data:
+        enabled = normalize_parity_value("netshield_enabled", data["enabled"])
+        if enabled is None:
+            return netshield_error("Invalid value for enabled")
+    if level is not None:
+        db.set_setting(netshield.KEY_LEVEL, level)
+    if enabled is not None:
+        db.set_setting(netshield.KEY_ENABLED, enabled)
+    print(f"-> NetShield: enabled={netshield.is_enabled(db)}, level={netshield.current_level(db)}", flush=True)
+    if netshield.is_enabled(db) and netshield.needs_update(db):
+        start_netshield_update()
+    notify_status_change()
+    return netshield_response(db, reconnect_required=tunnel_is_active())
+
+
+@app.route("/api/netshield/sources", methods=["POST"])
+def update_netshield_sources():
+    db = Database()
+    data = request.json or {}
+    config = netshield.load_sources(db)
+    category = str(data.get("category", "")).strip().lower()
+    try:
+        if data.get("reset_all") is True:
+            config = netshield.empty_sources()
+        elif data.get("apply_all"):
+            config = netshield.apply_to_all(config, str(data["apply_all"]))
+        elif data.get("reset") is True:
+            config = netshield.reset_category(config, category)
+        elif data.get("preset_id"):
+            config = netshield.with_preset(config, category, str(data["preset_id"]))
+        elif "url" in data:
+            config = netshield.with_custom_url(config, category, str(data["url"]))
+        else:
+            return netshield_error("Nothing to change")
+    except netshield.NetShieldError as exc:
+        return netshield_error(str(exc))
+    netshield.save_sources(db, config)
+    if netshield.is_enabled(db):
+        start_netshield_update()
+    return netshield_response(db)
+
+
+@app.route("/api/netshield/update", methods=["POST"])
+def run_netshield_update():
+    db = Database()
+    started = start_netshield_update()
+    return netshield_response(db, 202 if started else 200, started=started)
+
+
+@app.route("/api/netshield/custom", methods=["POST"])
+def import_netshield_custom():
+    data = request.json or {}
+    replace = data.get("replace") is True
+    try:
+        if data.get("url"):
+            count = netshield.import_custom_from_url(str(data["url"]), replace=replace)
+        else:
+            content = data.get("content")
+            if not isinstance(content, str) or len(content) > netshield.MAX_LIST_BYTES:
+                return netshield_error("Invalid list content")
+            count = netshield.import_custom(content, replace=replace)
+    except netshield.NetShieldError as exc:
+        return netshield_error(str(exc))
+    db = Database()
+    return netshield_response(db, count=count, reconnect_required=netshield.is_enabled(db) and tunnel_is_active())
+
+
+@app.route("/api/netshield/custom", methods=["DELETE"])
+def clear_netshield_custom():
+    netshield.clear_custom()
+    db = Database()
+    return netshield_response(db, reconnect_required=netshield.is_enabled(db) and tunnel_is_active())
+
+
 ANDROID_PARITY_DEFAULTS = {
     "reconnect_hint": "true",
     "notifications_enabled": "true",
     "server_load_display_mode": "all",
     "netshield_enabled": "false",
+    "netshield_level": netshield.DEFAULT_LEVEL,
     "ip_rotation_enabled": "false",
     "ip_rotation_keep_country": "true",
     "ai_enabled": "false",
@@ -1254,6 +1386,7 @@ ANDROID_PARITY_DEFAULTS = {
 # Closed value sets, so a malformed GUI request cannot store something the readers do not expect.
 ANDROID_PARITY_CHOICES = {
     "server_load_display_mode": {"all", "line", "percent", "hidden"},
+    "netshield_level": set(netshield.LEVELS),
     "ota_check_frequency": {"hourly", "daily", "weekly", "monthly", "disabled"},
 }
 
@@ -1394,6 +1527,10 @@ def update_settings():
         if warning:
             print(f"[WARNING] {warning}", flush=True)
             messages.append(warning)
+
+    if ("netshield_enabled" in data or "netshield_level" in data) and netshield.is_enabled(db):
+        if netshield.needs_update(db) and start_netshield_update():
+            messages.append("-> NetShield: downloading filter lists")
 
     response = {"success": True, "messages": messages}
     if warning:
