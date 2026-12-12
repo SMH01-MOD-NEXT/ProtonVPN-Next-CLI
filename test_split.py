@@ -92,5 +92,129 @@ class SplitModelTest(unittest.TestCase):
         self.assertTrue(manager.routes_all_traffic(targets))
 
 
+class LinuxRouteTagTest(unittest.TestCase):
+    """Main-table routes must be removable even when the state file is gone."""
+
+    def setUp(self):
+        self.config_dir = tempfile.TemporaryDirectory(prefix="pvpn-split-tag-")
+        self.env = mock.patch.dict(
+            os.environ, {"PVPN_CONFIG_DIR": self.config_dir.name}, clear=False
+        )
+        self.env.start()
+        from pvpn_cli.split.linux import LinuxSplitBackend
+
+        self.backend = LinuxSplitBackend()
+        self.calls = []
+
+        def fake_run(args, check=False, quiet=False):
+            self.calls.append(list(args))
+            return 0
+
+        self.backend._run = fake_run
+        self.backend._remove_marking = lambda: None
+        self.backend.release_cgroup = lambda: None
+
+    def tearDown(self):
+        self.env.stop()
+        self.config_dir.cleanup()
+
+    def test_network_routes_carry_the_split_protocol_tag(self):
+        self.assertTrue(
+            self.backend._network_route("188.40.167.81/32", False, "awg0", "192.168.0.1", "wlo1")
+        )
+        self.assertEqual(
+            [
+                "ip", "-4", "route", "replace", "188.40.167.81/32",
+                "via", "192.168.0.1", "dev", "wlo1", "proto", str(model.ROUTE_PROTO),
+            ],
+            self.calls[-1],
+        )
+        self.assertTrue(self.backend._network_route("2001:db8::/32", True, "awg0", None, None))
+        self.assertEqual(["proto", str(model.ROUTE_PROTO)], self.calls[-1][-2:])
+
+    def test_teardown_flushes_tagged_routes_without_a_state_file(self):
+        self.backend.teardown({})
+        for flag in ("-4", "-6"):
+            self.assertIn(
+                ["ip", flag, "route", "flush", "table", "main", "proto", str(model.ROUTE_PROTO)],
+                self.calls,
+            )
+
+
+class ManagerPrivilegeTest(unittest.TestCase):
+    """An unprivileged caller must never drop the record of live routes."""
+
+    def setUp(self):
+        self.config_dir = tempfile.TemporaryDirectory(prefix="pvpn-split-priv-")
+        self.env = mock.patch.dict(
+            os.environ, {"PVPN_CONFIG_DIR": self.config_dir.name}, clear=False
+        )
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.config_dir.cleanup()
+
+    def test_unprivileged_apply_and_teardown_keep_state_and_kernel_untouched(self):
+        model.write_state({"networks": ["188.40.167.81/32"], "tunnel_interface": "awg0"})
+        backend = mock.Mock()
+        with mock.patch.object(manager, "has_privileges", return_value=False), \
+                mock.patch.object(manager, "get_backend", return_value=backend), \
+                mock.patch.object(manager, "stop_agent") as stop_agent:
+            with self.assertRaises(manager.SplitPrivilegeError):
+                manager.apply(tunnel_interface="awg0", db=FakeDatabase(enabled=False))
+            manager.teardown(log=lambda message: None)
+        backend.teardown.assert_not_called()
+        backend.apply.assert_not_called()
+        stop_agent.assert_not_called()
+        self.assertEqual(["188.40.167.81/32"], model.read_state().get("networks"))
+
+    def test_reapply_without_engine_is_a_noop(self):
+        with mock.patch.object(manager, "engine_running", return_value=False):
+            self.assertFalse(manager.reapply()["applied"])
+
+    def test_live_tunnel_works_without_split_state(self):
+        import json
+
+        with open(os.path.join(self.config_dir.name, "routing_state.json"), "w") as handle:
+            json.dump({"tun_iface": "awg0"}, handle)
+        with mock.patch.object(manager, "engine_running", return_value=True), \
+                mock.patch.object(manager, "_interface_address", return_value="10.2.0.2"):
+            tunnel = manager.live_tunnel()
+        self.assertEqual("awg0", tunnel["tunnel_interface"])
+        self.assertEqual("10.2.0.2", tunnel["tunnel_ip4"])
+
+
+
+@unittest.skipIf(not hasattr(os, "geteuid"), "POSIX ownership")
+class ConfigOwnershipTest(unittest.TestCase):
+    """A save made by root must stay readable for the desktop user."""
+
+    def setUp(self):
+        self.config_dir = tempfile.TemporaryDirectory(prefix="pvpn-split-owner-")
+        self.addCleanup(self.config_dir.cleanup)
+        env = mock.patch.dict(os.environ, {"PVPN_CONFIG_DIR": self.config_dir.name}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_root_hands_the_config_back_to_the_directory_owner(self):
+        info = os.stat(self.config_dir.name)
+        if info.st_uid == 0:
+            self.skipTest("the test directory belongs to root")
+        with mock.patch.object(model.os, "geteuid", return_value=0), \
+                mock.patch.object(model.os, "chown") as chown:
+            model.save_config(model.default_config())
+        self.assertEqual(1, chown.call_count)
+        path, uid, gid = chown.call_args[0]
+        self.assertTrue(os.path.basename(path).startswith(".split_tunnel-"))
+        self.assertEqual((info.st_uid, info.st_gid), (uid, gid))
+
+    def test_desktop_user_save_keeps_ownership_untouched(self):
+        with mock.patch.object(model.os, "geteuid", return_value=1000), \
+                mock.patch.object(model.os, "chown") as chown:
+            model.save_config(model.default_config())
+        chown.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

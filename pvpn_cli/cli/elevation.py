@@ -112,7 +112,7 @@ def elevate_command_linux(cmd_args):
     if os.geteuid() == 0:
         return False
 
-    if cmd_args and cmd_args[0] in ("connect", "disconnect", "killswitch"):
+    if cmd_args and cmd_args[0] in ("connect", "disconnect", "killswitch", "split-tunneling"):
         from pvpn_cli.privileged_service import (
             PrivilegedServiceError,
             PrivilegedServiceUnavailable,

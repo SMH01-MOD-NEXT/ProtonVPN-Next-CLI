@@ -29,6 +29,19 @@ class RequestValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             _validate_action_args("connect", ["connect", "NL-FREE#1", "--port=70000"])
 
+    def test_split_tunneling_accepts_only_the_fixed_reapply_form(self):
+        self.assertEqual(
+            ["split-tunneling", "reapply"],
+            _validate_action_args("split-tunneling", ["split-tunneling", "reapply"]),
+        )
+        for args in (
+            ["split-tunneling", "add", "evil.example"],
+            ["split-tunneling", "off"],
+            ["split-tunneling", "reapply", "--config-dir=/etc"],
+        ):
+            with self.assertRaises(ValueError):
+                _validate_action_args("split-tunneling", args)
+
     def test_config_directory_is_pinned_to_peer_home(self):
         account = pwd.getpwuid(os.getuid())
         expected = os.path.join(account.pw_dir, ".config", "pvpn-next")

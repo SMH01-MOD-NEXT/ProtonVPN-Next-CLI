@@ -61,6 +61,12 @@ RULE_PRIORITY = 8100
 CGROUP_NAME = "pvpn.split"
 CGROUP_ROOT = "/sys/fs/cgroup"
 NFT_TABLE = "pvpn_split"
+# Routing protocol id stamped on every main-table route split tunneling adds.
+# A teardown flushes by this id, so the routes go away even when the state file
+# is missing. An unprivileged re-apply used to delete the state file while the
+# kernel kept the routes, which left a removed domain outside the tunnel until
+# the next reboot.
+ROUTE_PROTO = 211
 
 # RFC1918 plus link-local and CGNAT: what "LAN" means in practice on a desktop.
 LAN_V4 = (
@@ -285,6 +291,24 @@ def load_config() -> dict:
     return normalize_config(raw)
 
 
+def _keep_directory_owner(path: str, directory: str) -> None:
+    """Hand a file written by root back to the owner of the config directory.
+
+    The privileged helper and 'sudo pvpn-next' save here as root. A root-owned
+    0600 file locked the desktop user out: the GUI then read the defaults
+    (split tunneling off, no items) while connect, running as root, kept
+    applying the stale list.
+    """
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        info = os.stat(directory)
+        if info.st_uid != 0:
+            os.chown(path, info.st_uid, info.st_gid)
+    except OSError:
+        pass
+
+
 def save_config(config: dict) -> dict:
     """Write the config atomically, mirroring the legacy key for old builds.
 
@@ -311,6 +335,7 @@ def save_config(config: dict) -> dict:
             os.fsync(handle.fileno())
         if not is_windows():
             os.chmod(temporary, 0o600)
+            _keep_directory_owner(temporary, directory)
         os.replace(temporary, path)
     finally:
         try:

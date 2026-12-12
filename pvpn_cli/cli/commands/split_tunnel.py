@@ -51,22 +51,34 @@ def _reapply_if_connected():
     """Push a configuration change onto a live tunnel.
 
     Changes used to take effect only after a reconnect, so people concluded the
-    feature was broken. Now the running session is updated in place whenever the
-    agent is able to do it.
+    feature was broken. Now the running session is updated in place. Without
+    root the change goes through the usual elevation path: applying it as the
+    desktop user used to clear the state file while the kernel kept the routes,
+    so a removed domain stayed outside the tunnel for good.
     """
-    state = model.read_state()
-    if not state or not manager.engine_running():
+    if not manager.engine_running():
+        return
+    if not manager.has_privileges():
+        from pvpn_cli.cli.elevation import elevate_command_linux
+
+        try:
+            if elevate_command_linux(["split-tunneling", "reapply"]):
+                return
+        except SystemExit:
+            pass
+        print("[WARNING] Could not update the active connection without root.")
+        print("   Reconnect to apply the change.")
         return
     try:
-        manager.apply(
-            tunnel_interface=state.get("tunnel_interface") or "awg0",
-            tunnel_ip4=state.get("tunnel_ip4"),
-            tunnel_ip6=state.get("tunnel_ip6"),
-        )
-        print("-> Applied the new configuration to the active connection.")
+        result = manager.reapply()
     except Exception as exc:
         print(f"[WARNING] Could not update the active connection: {exc}")
         print("   Reconnect to apply the change.")
+        return
+    if result.get("applied"):
+        print("-> Applied the new configuration to the active connection.")
+    for warning in result.get("warnings") or []:
+        print(f"[WARNING] {warning}")
 
 
 def do_exclude_lan(state):
@@ -131,7 +143,10 @@ def do_split_tunneling(action, value=None, item_type=None):
     if action == "off":
         model.set_master_enabled(False)
         print("-> Split tunneling disabled.")
-        manager.teardown()
+        if manager.engine_running():
+            _reapply_if_connected()
+        elif manager.has_privileges():
+            manager.teardown()
         return 0
 
     if action == "status":
@@ -147,6 +162,25 @@ def do_split_tunneling(action, value=None, item_type=None):
             print("-> Removed split tunneling leftovers from a previous session.")
         else:
             print("-> Nothing to clean up.")
+        return 0
+
+    if action == "reapply":
+        # Internal entry point for the root broker and sudo re-exec: rebuilds
+        # the rules of the running tunnel from the saved configuration.
+        if not manager.has_privileges():
+            print("[ERROR] 'reapply' needs root privileges.")
+            return 1
+        try:
+            result = manager.reapply()
+        except Exception as exc:
+            print(f"[ERROR] Could not update the active connection: {exc}")
+            return 1
+        if not result.get("applied"):
+            print("-> Not connected; the change applies on the next connection.")
+            return 0
+        print("-> Applied the new configuration to the active connection.")
+        for warning in result.get("warnings") or []:
+            print(f"[WARNING] {warning}")
         return 0
 
     if action == "list":
@@ -208,7 +242,7 @@ def do_split_tunneling(action, value=None, item_type=None):
 
     print(
         "[ERROR] Unknown action. Use: list, add, remove, on, off, mode, status, "
-        "reconcile"
+        "reconcile, reapply"
     )
     return 1
 

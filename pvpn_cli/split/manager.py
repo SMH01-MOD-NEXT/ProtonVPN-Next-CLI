@@ -8,6 +8,7 @@ crash or a reboot.
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import subprocess
@@ -29,6 +30,23 @@ ENGINE_NAMES = ("pvpn-engine", "pvpn-engine.exe")
 
 def is_windows() -> bool:
     return platform.system() == "Windows"
+
+
+class SplitPrivilegeError(RuntimeError):
+    """Kernel rules can only be changed with root or administrator rights."""
+
+
+def has_privileges() -> bool:
+    """Can this process change routes, rules and packet marking?
+
+    The REST API server runs as the desktop user. When it re-applied a changed
+    list by itself, every ``ip route del`` failed silently, the state file was
+    cleared anyway, and the routes it described were orphaned for good.
+    """
+    if is_windows():
+        return True
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is None or geteuid() == 0
 
 
 def get_backend(log=None):
@@ -128,6 +146,10 @@ def apply(
 ) -> dict:
     """Enforce split tunneling for a freshly established tunnel."""
     log = log or _default_log
+    if not has_privileges():
+        raise SplitPrivilegeError(
+            "Root privileges are required to change split tunneling rules."
+        )
     cache = DomainCache()
     targets = plan(db=db, allow_lan=allow_lan, domain_cache=cache) if targets is None else targets
 
@@ -173,6 +195,11 @@ def apply(
 def teardown(log=None) -> None:
     """Remove every split tunneling artifact, state file or not."""
     log = log or _default_log
+    if not has_privileges():
+        # Keep the state file: it is the record of what a privileged process
+        # still has to remove.
+        log("[split] teardown skipped: root privileges are required")
+        return
     stop_agent()
     backend = get_backend(log=log)
     try:
@@ -206,6 +233,85 @@ def reconcile(log=None) -> dict:
     log("[split] cleaning up split tunneling leftovers from a previous session")
     teardown(log=log)
     return {"cleaned": True}
+
+
+def _interface_address(interface: str, family: int = 4) -> Optional[str]:
+    flag = "-4" if family == 4 else "-6"
+    key = "inet" if family == 4 else "inet6"
+    try:
+        output = subprocess.run(
+            ["ip", "-o", flag, "addr", "show", "dev", interface],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in output.splitlines():
+        parts = line.split()
+        if key not in parts:
+            continue
+        address = parts[parts.index(key) + 1].split("/")[0]
+        if family == 6 and address.lower().startswith("fe80"):
+            continue
+        return address
+    return None
+
+
+def _routing_state() -> dict:
+    try:
+        path = os.path.join(get_config_dir(), "routing_state.json")
+        with open(path, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def live_tunnel() -> Optional[dict]:
+    """Describe the running tunnel, or ``None`` when no engine is up.
+
+    Works without the split state file, so switching split tunneling on, or
+    adding the first item, reaches a connection that started with it off.
+    """
+    if not engine_running():
+        return None
+    state = model.read_state()
+    routing = _routing_state()
+    interface = state.get("tunnel_interface") or routing.get("tun_iface") or "awg0"
+    ip4 = state.get("tunnel_ip4")
+    ip6 = state.get("tunnel_ip6")
+    if not is_windows():
+        ip4 = ip4 or _interface_address(interface, 4)
+        ip6 = ip6 or _interface_address(interface, 6)
+    return {"tunnel_interface": interface, "tunnel_ip4": ip4, "tunnel_ip6": ip6}
+
+
+def reapply(log=None, db=None) -> dict:
+    """Push the stored configuration onto the running tunnel.
+
+    Needs root. The LAN bypass setting is read here as well: the old live
+    re-apply forgot it, so editing the list silently dropped "Allow LAN".
+    """
+    log = log or _default_log
+    tunnel = live_tunnel()
+    if tunnel is None:
+        return {"applied": False, "reason": "not connected", "warnings": []}
+    try:
+        from pvpn_cli.database import Database
+
+        allow_lan = (db or Database()).get_setting("allow_lan", "false") == "true"
+    except Exception:
+        allow_lan = False
+    targets = plan(db=db, allow_lan=allow_lan, domain_cache=DomainCache())
+    extra = []
+    routing = _routing_state()
+    if "split_routes_all" in routing and bool(routing["split_routes_all"]) != routes_all_traffic(targets):
+        extra.append("Reconnect the VPN to switch between include and exclude mode.")
+    result = apply(targets=targets, allow_lan=allow_lan, db=db, log=log, **tunnel)
+    warnings = list(dict.fromkeys(list(result.get("warnings") or []) + extra))
+    result = dict(result, warnings=warnings, needs_reconnect=bool(extra))
+    return {"applied": True, **result}
 
 
 # --------------------------------------------------------------------------- #

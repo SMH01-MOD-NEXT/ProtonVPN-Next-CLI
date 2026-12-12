@@ -4,6 +4,8 @@ Design notes
 ------------
 *Networks* are handled with plain routes in the main table, so every process
 bypasses (exclude mode) or uses (include mode) the tunnel for those prefixes.
+Each of those routes carries ``proto ROUTE_PROTO``, so a teardown can flush
+them even when the state file that lists them is gone.
 Both address families are handled; the old code only ever touched IPv4.
 
 *Applications* are handled with a cgroup v2 directory plus a mangle rule that
@@ -32,6 +34,7 @@ from pvpn_cli.split.model import (
     CGROUP_ROOT,
     FWMARK,
     NFT_TABLE,
+    ROUTE_PROTO,
     ROUTE_TABLE_BYPASS,
     ROUTE_TABLE_TUNNEL,
     RULE_PRIORITY,
@@ -345,12 +348,21 @@ class LinuxSplitBackend:
             command = ["ip", flag, "route", "replace", network, "dev", interface]
         else:
             return False
+        command += ["proto", str(ROUTE_PROTO)]
         return self._run(command, quiet=True) == 0
 
     def _delete_network_route(self, network: str) -> None:
         family = ipaddress.ip_network(network, strict=False).version
         flag = "-4" if family == 4 else "-6"
         self._run(["ip", flag, "route", "del", network], quiet=True)
+
+    def _flush_tagged_routes(self) -> None:
+        """Remove every main-table route this module added, found by its tag."""
+        for flag in ("-4", "-6"):
+            self._run(
+                ["ip", flag, "route", "flush", "table", "main", "proto", str(ROUTE_PROTO)],
+                quiet=True,
+            )
 
     # ------------------------------------------------------------------ #
     # Public entry points
@@ -468,6 +480,7 @@ class LinuxSplitBackend:
 
         for network in state.get("networks", []):
             self._delete_network_route(network)
+        self._flush_tagged_routes()
 
         self._delete_rules(4)
         self._delete_rules(6)

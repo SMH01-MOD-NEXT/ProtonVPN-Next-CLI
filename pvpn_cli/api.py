@@ -472,7 +472,7 @@ def run_cli_elevated(args, sudo_password=None):
     if sys.platform == "linux":
         # Prefer the narrowly scoped root broker. It accepts only connect,
         # disconnect and killswitch, so the GUI never needs a reusable NOPASSWD rule.
-        if args and args[0] in ("connect", "disconnect", "killswitch"):
+        if args and args[0] in ("connect", "disconnect", "killswitch", "split-tunneling"):
             from pvpn_cli.privileged_service import (
                 PrivilegedServiceError,
                 PrivilegedServiceUnavailable,
@@ -1508,6 +1508,7 @@ def update_settings():
             str(data["split_tunneling"]).strip().lower() == "true",
             db=db,
         )
+        _reapply_split_live(messages)
 
     # Mirror GUI-facing keys onto the ones the connection path actually reads.
     if "obfuscation_enabled" in data or "obfuscation_config" in data:
@@ -1603,24 +1604,41 @@ def update_split_settings():
     ]
     print(messages[0], flush=True)
 
-    state = split_model.read_state()
-    if state and split_manager.engine_running():
-        try:
-            result = split_manager.apply(
-                tunnel_interface=state.get("tunnel_interface") or "awg0",
-                tunnel_ip4=state.get("tunnel_ip4"),
-                tunnel_ip6=state.get("tunnel_ip6"),
-                log=lambda message: print(message, flush=True),
-            )
-            messages.append("-> Applied to the active connection")
-            for warning in result.get("warnings", []):
-                messages.append(f"[WARNING] {warning}")
-        except Exception as exc:
-            messages.append(f"[WARNING] Could not update the active connection: {exc}")
+    _reapply_split_live(messages)
 
     payload = _split_payload()
     payload.update({"success": True, "message": messages[0], "messages": messages})
     return jsonify(payload)
+
+
+def _reapply_split_live(messages):
+    """Update split tunneling on the live tunnel through a privileged path.
+
+    The API server runs as the desktop user. Applying the rules here used to
+    clear the state file while every route deletion failed, so removed items
+    kept bypassing the VPN until a reboot.
+    """
+    from pvpn_cli.split import manager as split_manager
+
+    if not split_manager.engine_running():
+        return
+    try:
+        if split_manager.has_privileges():
+            result = split_manager.reapply(log=lambda message: print(message, flush=True))
+            warnings = list(result.get("warnings") or [])
+        else:
+            output = run_cli_elevated(["split-tunneling", "reapply"]) or ""
+            warnings = [
+                line.strip()[len("[WARNING]"):].strip()
+                for line in str(output).splitlines()
+                if line.strip().startswith("[WARNING]")
+            ]
+        messages.append("-> Applied to the active connection")
+        for warning in warnings:
+            messages.append(f"[WARNING] {warning}")
+    except Exception as exc:
+        messages.append(f"[WARNING] Could not update the active connection: {exc}")
+        messages.append("   Reconnect to apply the change.")
 
 
 @app.route("/api/settings/split/reconcile", methods=["POST"])

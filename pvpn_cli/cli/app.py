@@ -187,7 +187,7 @@ def run_cli(args_list=None):
     parser_split = subparsers.add_parser("split-tunneling", help="Manage split tunneling for apps, domains, and IPs")
     parser_split.add_argument(
         "action",
-        choices=["list", "add", "remove", "on", "off", "mode", "status", "reconcile"],
+        choices=["list", "add", "remove", "on", "off", "mode", "status", "reconcile", "reapply"],
         help="Action to perform",
     )
     parser_split.add_argument(
