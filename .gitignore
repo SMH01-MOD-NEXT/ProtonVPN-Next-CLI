@@ -34,3 +34,5 @@ __pycache__/
 test_bcrypt.py
 amneziawg-tools/
 test_eof.py
+# Local planning notes, never pushed
+TASK_PLAN.md
