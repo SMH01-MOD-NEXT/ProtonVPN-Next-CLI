@@ -6,19 +6,24 @@ clone:
     image: woodpeckerci/plugin-git
     settings:
       depth: 0
+      recursive: true
 
 steps:
+  test-engine:
+    image: golang:latest
+    commands:
+      - bash scripts/engine-go.sh vet
+      - bash scripts/engine-go.sh test -count=1
+
   build-linux-engine:
     image: golang:latest
     commands:
-      - cd engine
-      - GOOS=linux GOARCH=amd64 go build -o pvpn-engine helper.go setup_linux.go
+      - GOOS=linux GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine
 
   build-windows-engine:
     image: golang:latest
     commands:
-      - cd engine
-      - GOOS=windows GOARCH=amd64 go build -o pvpn-engine.exe helper.go setup_windows.go
+      - GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
 
   build-linux-cli:
     image: python:3.11
