@@ -1,7 +1,7 @@
 """AmneziaWG handshake verification.
 
-The userspace engine (amneziawg-go) logs every handshake initiation and every
-handshake response to ``awg.log``.  Those two lines are the only trustworthy
+The engine (Throne core, WireGuard/AmneziaWG endpoint) logs every handshake
+initiation and every handshake response to ``awg.log`` (its stdout).  Those two lines are the only trustworthy
 proof that the peer answered us: the ``awg0`` interface appears even when a DPI
 box silently drops the tunnel, and routes are installed before any packet is
 exchanged.
