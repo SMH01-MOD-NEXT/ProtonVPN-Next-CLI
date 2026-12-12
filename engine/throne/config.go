@@ -22,6 +22,25 @@ type engineOptions struct {
 	InterfaceName string
 	Address       string
 	MTU           int
+	// DNS are the tunnel resolvers. When set, every DNS query that enters
+	// the tun is answered through them, whatever server it was sent to.
+	DNS []netip.Addr
+}
+
+// parseDNSList reads the -dns flag ("1.1.1.1, 1.0.0.1"). Invalid entries
+// are skipped so a typo cannot keep the tunnel from starting.
+func parseDNSList(list string) []netip.Addr {
+	var out []netip.Addr
+	for _, item := range strings.Split(list, ",") {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(item)); err == nil {
+			out = append(out, addr.Unmap())
+		}
+	}
+	return out
+}
+
+func tunnelDNSTag(i int) string {
+	return "tunnel-dns-" + strconv.Itoa(i)
 }
 
 type peerConfig struct {
@@ -301,14 +320,36 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 		endpoint["amnezia_wg"] = awg
 	}
 
+	// The local resolver is only used when a peer endpoint is a domain name.
+	dnsServers := []map[string]any{{"type": "local", "tag": resolverTag}}
+	dns := map[string]any{}
+	route := map[string]any{
+		"final":                   endpointTag,
+		"default_domain_resolver": resolverTag,
+	}
+	if len(opts.DNS) > 0 {
+		// Without systemd-resolved or resolvconf, routing.py routes the system
+		// resolvers into the tun. Hijacking port 53 answers those queries from
+		// the tunnel DNS through the WireGuard endpoint, so no lookup leaks to
+		// the physical network. A local NetShield hooks in here as DNS rules.
+		for i, addr := range opts.DNS {
+			dnsServers = append(dnsServers, map[string]any{
+				"type":   "udp",
+				"tag":    tunnelDNSTag(i),
+				"server": addr.String(),
+				"detour": endpointTag,
+			})
+		}
+		dns["final"] = tunnelDNSTag(0)
+		route["rules"] = []map[string]any{{"port": 53, "action": "hijack-dns"}}
+	}
+	dns["servers"] = dnsServers
+
 	return map[string]any{
 		// Debug, because the WireGuard handshake lines the CLI checks are
 		// logged at that level. logroute.go drops the rest.
 		"log": map[string]any{"level": "debug", "timestamp": true},
-		// Only used when a peer endpoint is a domain name.
-		"dns": map[string]any{
-			"servers": []map[string]any{{"type": "local", "tag": resolverTag}},
-		},
+		"dns": dns,
 		"inbounds": []map[string]any{{
 			"type":           "tun",
 			"tag":            tunTag,
@@ -321,10 +362,7 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 			"auto_route": false,
 		}},
 		"endpoints": []map[string]any{endpoint},
-		"route": map[string]any{
-			"final":                   endpointTag,
-			"default_domain_resolver": resolverTag,
-		},
+		"route":     route,
 	}, nil
 }
 

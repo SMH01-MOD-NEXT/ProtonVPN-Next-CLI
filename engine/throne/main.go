@@ -151,14 +151,14 @@ func serveIPC(e *engine, opts engineOptions, quit chan<- os.Signal) {
 func main() {
 	ifaceName := flag.String("if", "awg0", "Interface name")
 	addr := flag.String("addr", "10.2.0.2/32", "Local IP address with CIDR")
-	dnsServers := flag.String("dns", "", "Comma-separated list of DNS servers to allow")
+	dnsServers := flag.String("dns", "", "Comma-separated tunnel DNS servers; DNS queries that enter the tun are answered through them")
 	mtu := flag.Int("mtu", 1280, "Interface MTU")
 	flag.Parse()
 
 	log.SetOutput(os.Stderr)
 	boxmain.DisableColor()
 
-	opts := engineOptions{InterfaceName: *ifaceName, Address: *addr, MTU: *mtu}
+	opts := engineOptions{InterfaceName: *ifaceName, Address: *addr, MTU: *mtu, DNS: parseDNSList(*dnsServers)}
 	content, err := buildEngineConfig(readConfig(os.Stdin), opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to read tunnel config: %v\n", err)

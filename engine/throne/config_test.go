@@ -254,3 +254,51 @@ func TestReadConfigStopsAtEnd(t *testing.T) {
 		t.Fatalf("readConfig = %q", got)
 	}
 }
+
+func TestTunnelDNSHijack(t *testing.T) {
+	opts := testOptions
+	opts.DNS = parseDNSList("1.1.1.1, 1.0.0.1, not-an-ip")
+	if len(opts.DNS) != 2 {
+		t.Fatalf("parseDNSList kept %v", opts.DNS)
+	}
+	content, err := buildEngineConfig(cliConfig, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parseWithSingBox(t, content)
+	var out map[string]any
+	if err := json.Unmarshal(content, &out); err != nil {
+		t.Fatal(err)
+	}
+	dns := out["dns"].(map[string]any)
+	if dns["final"] != tunnelDNSTag(0) {
+		t.Fatalf("the tunnel DNS must answer hijacked queries: %v", dns)
+	}
+	servers := dns["servers"].([]any)
+	if len(servers) != 3 {
+		t.Fatalf("expected the local resolver and two tunnel servers: %v", servers)
+	}
+	first := servers[1].(map[string]any)
+	if first["type"] != "udp" || first["server"] != "1.1.1.1" || first["detour"] != endpointTag {
+		t.Fatalf("tunnel DNS must go through the WireGuard endpoint: %v", first)
+	}
+	rules, ok := out["route"].(map[string]any)["rules"].([]any)
+	if !ok || len(rules) != 1 {
+		t.Fatalf("expected one route rule: %v", out["route"])
+	}
+	rule := rules[0].(map[string]any)
+	if rule["action"] != "hijack-dns" || rule["port"] != float64(53) {
+		t.Fatalf("port 53 must be hijacked: %v", rule)
+	}
+}
+
+func TestNoDNSFlagNoHijack(t *testing.T) {
+	out := buildMap(t, cliConfig)
+	if rules, ok := out["route"].(map[string]any)["rules"]; ok {
+		t.Fatalf("without -dns nothing may be hijacked: %v", rules)
+	}
+	dns := out["dns"].(map[string]any)
+	if _, ok := dns["final"]; ok || len(dns["servers"].([]any)) != 1 {
+		t.Fatalf("without -dns only the local resolver may exist: %v", dns)
+	}
+}
