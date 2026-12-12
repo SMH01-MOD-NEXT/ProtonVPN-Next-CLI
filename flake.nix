@@ -3,6 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    # The engine is built from the Throne submodule (third_party/Throne).
+    self.submodules = true;
   };
 
   outputs = { self, nixpkgs }:
@@ -22,13 +24,23 @@
             sentry-sdk
           ]);
           
-          engine = pkgs.buildGoModule {
+          # ThroneCore's go.mod requires Go >= 1.27.
+          engine = (pkgs.buildGoModule.override { go = pkgs.go_1_27; }) {
             pname = "pvpn-engine";
             version = "1.1.0";
-            src = ./engine;
-            vendorHash = "sha256-BzJXExy7ivS6YQ+NB7vTNFwspsUPpDVW/4n/NvMHlQw=";
+            src = ./.;
+            # Built inside Throne's core module, see scripts/engine-go.sh.
+            modRoot = "third_party/Throne/core";
+            # The engine imports packages Throne itself does not, so a
+            # `go mod vendor` of ThroneCore would miss them; ship whole modules.
+            proxyVendor = true;
+            vendorHash = "sha256-w6voP5GOoIJUAw11KdR/TAv2e9cq0gm1uGXm3zVRsqA=";
+            nativeBuildInputs = [ pkgs.bash ];
+            doCheck = false;
             buildPhase = ''
-              go build -o pvpn-engine helper.go setup_linux.go
+              runHook preBuild
+              bash ../../../scripts/engine-go.sh build "$PWD/pvpn-engine"
+              runHook postBuild
             '';
             installPhase = ''
               mkdir -p $out/bin
