@@ -1,5 +1,11 @@
 import sentry_sdk
-from sentry_sdk.integrations.flask import FlaskIntegration
+from sentry_sdk.integrations import DidNotEnable
+
+try:
+    from sentry_sdk.integrations.flask import FlaskIntegration
+except (ImportError, DidNotEnable):
+    # Flask only backs the GUI API server; the CLI has to start without it.
+    FlaskIntegration = None
 import os
 
 SENSITIVE_KEYS = {
@@ -70,7 +76,7 @@ def init_sentry(dsn=None):
 
     sentry_sdk.init(
         dsn=dsn,
-        integrations=[FlaskIntegration()],
+        integrations=[FlaskIntegration()] if FlaskIntegration else [],
         before_send=before_send,
         traces_sample_rate=0.1, # 10% for performance monitoring
         send_default_pii=False, # We handle it manually via before_send
