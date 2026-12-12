@@ -127,6 +127,10 @@ func serveIPC(e *engine, opts engineOptions, quit chan<- os.Signal) {
 				return
 			}
 			payload := string(data)
+			if strings.TrimSpace(payload) == "STATS" {
+				conn.Write(blockStats.statsReply())
+				return
+			}
 			if strings.TrimSpace(payload) == "DISCONNECT" {
 				fmt.Fprintf(os.Stderr, "[Engine] Disconnect requested via IPC.\n")
 				conn.Write([]byte("OK\n"))

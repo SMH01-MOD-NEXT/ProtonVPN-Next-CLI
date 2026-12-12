@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -61,6 +62,8 @@ type tunnelConfig struct {
 	ListenPort uint16
 	AWG        map[string]string
 	Peers      []peerConfig
+	// NetShield lists the blocklists of the [NetShield] section.
+	NetShield []netShieldRuleSet
 }
 
 // AmneziaWG keys, split by the JSON type the Throne sing-box fork expects.
@@ -111,6 +114,7 @@ func parsePrefixes(value string) ([]netip.Prefix, error) {
 func parseTunnelConfig(config string) (*tunnelConfig, error) {
 	cfg := &tunnelConfig{AWG: map[string]string{}}
 	var peer *peerConfig
+	inNetShield := false
 
 	for number, line := range strings.Split(config, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -118,12 +122,16 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Interface]") {
-			peer = nil
+			peer, inNetShield = nil, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Peer]") {
 			cfg.Peers = append(cfg.Peers, peerConfig{})
-			peer = &cfg.Peers[len(cfg.Peers)-1]
+			peer, inNetShield = &cfg.Peers[len(cfg.Peers)-1], false
+			continue
+		}
+		if strings.EqualFold(trimmed, "[NetShield]") {
+			peer, inNetShield = nil, true
 			continue
 		}
 
@@ -133,6 +141,11 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 		}
 		key = strings.ToLower(strings.TrimSpace(key))
 		value = strings.TrimSpace(value)
+
+		if inNetShield {
+			cfg.addNetShieldList(key, value)
+			continue
+		}
 
 		if peer == nil {
 			switch {
@@ -342,6 +355,13 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 		}
 		dns["final"] = tunnelDNSTag(0)
 		route["rules"] = []map[string]any{{"port": 53, "action": "hijack-dns"}}
+
+		// NetShield only sees the queries that are hijacked above, so it needs
+		// the tunnel resolvers too.
+		if ruleSets, dnsRules := netShieldOptions(cfg.NetShield); len(ruleSets) > 0 {
+			route["rule_set"] = ruleSets
+			dns["rules"] = dnsRules
+		}
 	}
 	dns["servers"] = dnsServers
 
@@ -380,6 +400,11 @@ func buildEngineConfig(config string, opts engineOptions) ([]byte, error) {
 	cfg, err := parseTunnelConfig(config)
 	if err != nil {
 		return nil, err
+	}
+	warn := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) }
+	cfg.NetShield = usableRuleSets(cfg.NetShield, warn)
+	if len(cfg.NetShield) > 0 && len(opts.DNS) == 0 {
+		warn("[Engine] NetShield needs -dns; DNS queries are not filtered.\n")
 	}
 	options, err := buildOptions(cfg, opts)
 	if err != nil {

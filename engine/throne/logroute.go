@@ -52,11 +52,16 @@ func classifyLogLine(line string) logSink {
 	return sinkDrop
 }
 
-func pumpLogs(r io.Reader, stdout, stderr io.Writer) {
+// NetShield rejections are counted in stats before the line is classified;
+// they are debug lines, so the queried domain never reaches a log file.
+func pumpLogs(r io.Reader, stdout, stderr io.Writer, stats *netShieldStats) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), maxIPCPayload)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if stats != nil && stats.record(line) {
+			continue
+		}
 		switch classifyLogLine(line) {
 		case sinkStdout:
 			io.WriteString(stdout, line+"\n")
@@ -85,7 +90,7 @@ func routeLogs() (*logRouter, error) {
 	go func() {
 		defer close(router.done)
 		defer reader.Close()
-		pumpLogs(reader, stdout, stderr)
+		pumpLogs(reader, stdout, stderr, blockStats)
 	}()
 	return router, nil
 }
