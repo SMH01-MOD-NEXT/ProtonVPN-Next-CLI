@@ -19,6 +19,7 @@ from pvpn_cli.cli.commands.auth import (
 )
 from pvpn_cli.cli.commands.connection import do_connect, do_disconnect, do_killswitch, do_status
 from pvpn_cli.cli.commands.netshield import add_netshield_parser, do_netshield
+from pvpn_cli.cli.commands.ip_lookup import add_ip_lookup_parser, do_ip_lookup
 from pvpn_cli.cli.commands.daemon import (
     do_daemon,
     do_manage_daemon,
@@ -166,6 +167,9 @@ def run_cli(args_list=None):
 
     # NetShield command
     add_netshield_parser(subparsers)
+
+    # IP address services
+    add_ip_lookup_parser(subparsers)
     
     # awg-logs command
     subparsers.add_parser("awg-logs", help="View AmneziaWG engine logs (Handshake, Keepalive, etc.)")
@@ -361,6 +365,8 @@ def run_cli(args_list=None):
         do_killswitch(args.state)
     elif args.command == "netshield":
         do_netshield(args)
+    elif args.command == "ip-lookup":
+        do_ip_lookup(args)
     elif args.command == "awg-logs":
         do_awg_logs()
     elif args.command == "client-logs":

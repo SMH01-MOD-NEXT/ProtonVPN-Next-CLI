@@ -70,25 +70,17 @@ def do_status():
     if vpn_running:
         active_server = db.get_setting("active_server_name", "Unknown")
         print(f"[VPN]    State:   CONNECTED (Server: {active_server} | IP: {vpn_ip})")
-        real_ip = db.get_setting("current_real_ip", "")
-        
-        if not real_ip and not daemon_running:
-            try:
-                import urllib.request
-                req = urllib.request.Request("https://1.1.1.1/cdn-cgi/trace", headers={'User-Agent': 'Mozilla/5.0'})
-                resp = urllib.request.urlopen(req, timeout=2).read().decode('utf-8')
-                for line in resp.split('\n'):
-                    if line.startswith('ip='):
-                        real_ip = line.split('=')[1].strip()
-                        db.set_setting("current_real_ip", real_ip)
-                        break
-            except Exception:
-                pass
-                
-        if real_ip:
-            print(f"[VPN]    Real IP: {real_ip}")
+        # Only the address answered without a tunnel is real; nothing is
+        # requested here, so no service the user did not allow is contacted.
+        from pvpn_cli import ip_lookup
+        cached = ip_lookup.cached_real_location(db)
+        if cached:
+            country = f" ({cached[1]})" if cached[1] else ""
+            print(f"[VPN]    Real IP: {cached[0]}{country}")
+        elif not ip_lookup.enabled_ids(db):
+            print("[VPN]    Real IP: IP address services are disabled")
         else:
-            print("[VPN]    Real IP: Fetching...")
+            print("[VPN]    Real IP: Unknown")
     else:
         if os.path.exists(routing_file):
             print("[VPN]    State:   CRASHED (Or disconnected uncleanly)")

@@ -92,40 +92,6 @@ class BackgroundWorkers:
             except Exception as e:
                 print(f"[Daemon] [ERROR] Certificate update failed with error: {e}")
 
-    def _ip_checker_loop(self):
-        import urllib.request
-        from .routing import get_config_dir
-        routing_file = os.path.join(get_config_dir(), "routing_state.json")
-        
-        while True:
-            try:
-                if self.db.get_setting("daemon_enabled", "1") == "0":
-                    time.sleep(5)
-                    continue
-                if os.path.exists(routing_file):
-                    current_ip = self.db.get_setting("current_real_ip", "")
-                    if current_ip:
-                        time.sleep(5)
-                        continue
-                        
-                    try:
-                        req = urllib.request.Request("https://1.1.1.1/cdn-cgi/trace", headers={'User-Agent': 'Mozilla/5.0'})
-                        resp = urllib.request.urlopen(req, timeout=3).read().decode('utf-8')
-                        for line in resp.split('\n'):
-                            if line.startswith('ip='):
-                                real_ip = line.split('=')[1].strip()
-                                self.db.set_setting("current_real_ip", real_ip)
-                                break
-                    except Exception:
-                        pass
-                    time.sleep(1)
-                else:
-                    self.db.set_setting("current_real_ip", "")
-                    time.sleep(2)
-            except Exception as e:
-                print(f"[Daemon] [ERROR] IP Checker exception: {e}")
-                time.sleep(2)
-
     def refresh_netshield(self):
         """Keep NetShield lists fresh; a failed source keeps its previous list."""
         from pvpn_cli import netshield
@@ -150,9 +116,6 @@ class BackgroundWorkers:
         except Exception:
             pass
         
-        import threading
-        ip_thread = threading.Thread(target=self._ip_checker_loop, daemon=True)
-        ip_thread.start()
 
         while True:
             try:

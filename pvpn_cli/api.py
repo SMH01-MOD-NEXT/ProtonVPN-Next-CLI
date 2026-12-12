@@ -16,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
 from pvpn_cli import api_bypass
 from pvpn_cli import netshield
+from pvpn_cli import ip_lookup
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
@@ -56,11 +57,23 @@ def check_api_token():
 
 # Global location state
 location_state = {
+    # Where the device is seen from without a tunnel (cached between runs).
     "country_code": "",
     "real_ip": "",
+    # loading | ready | unknown | disabled
+    "real_location": "loading",
+    # The real address was answered during this run, so it can expose a leak.
+    "real_confirmed": False,
+    # Address and country the selected services see through the tunnel.
+    "vpn_ip": "",
+    "vpn_country_code": "",
+    # idle | loading | ready | unknown | disabled
+    "vpn_location": "idle",
     "last_check": 0,
     "lock": threading.Lock()
 }
+# Set when the IP service selection changes so the tracker reacts at once.
+location_wakeup = threading.Event()
 
 # Global state for status updates
 status_state = {
@@ -280,94 +293,151 @@ def get_country_from_timezone():
     except:
         return get_country_from_locale() or "US"
 
-LOCATION_PROVIDERS = (
-    # ip-api is first because it also returns the country code, but it is plain
-    # HTTP and some networks reset it outright, so HTTPS providers follow.
-    ("http://ip-api.com/json", "query", "countryCode"),
-    ("https://api.myip.com", "ip", "cc"),
-    ("https://ifconfig.co/json", "ip", "country_iso"),
-    ("https://api.ipify.org?format=json", "ip", None),
-)
+REAL_LOCATION_REFRESH_SECONDS = 300
+REAL_LOCATION_RETRY_SECONDS = 30
+VPN_LOCATION_RETRY_SECONDS = 60
 
-def fetch_public_location():
-    """Resolve the public IP and country code, trying each provider in turn.
 
-    Returns (ip, country_code, error). An empty ip means every provider failed;
-    the caller keeps the previous value, so a lookup failure never blocks the UI
-    and never clears an address that is still valid.
+def is_russian_region():
+    """RegionUtils.isRussianRegion: Russian timezone or Russian locale."""
+    try:
+        return get_country_from_timezone() == "RU" or get_country_from_locale() == "RU"
+    except Exception:
+        return False
+
+
+def location_tunnel_up():
+    """A usable tunnel, not one that is still being brought up or torn down."""
+    if status_state.get("vpn_state") in ("CONNECTING", "DISCONNECTING"):
+        return False
+    return tunnel_is_verified()
+
+
+def active_exit_country(db):
+    """Exit country of the connected server, the fallback when a service names no country."""
+    name = db.get_setting("active_server_name", "")
+    if not name:
+        return ""
+    try:
+        import sqlite3
+        with sqlite3.connect(db.db_path) as conn:
+            row = conn.execute("SELECT raw_json FROM servers WHERE name = ? OR id = ? LIMIT 1",
+                               (name, name)).fetchone()
+        server = json.loads(row[0]) if row else {}
+        return str(server.get("ExitCountry") or server.get("EntryCountry") or "").upper()
+    except Exception:
+        return ""
+
+
+def set_location(**values):
+    with location_state["lock"]:
+        changed = any(location_state.get(key) != value for key, value in values.items())
+        location_state.update(values)
+    if changed:
+        notify_status_change()
+
+
+def reset_location(db, enabled):
+    """A changed selection starts over: no answer from a service that is no longer allowed."""
+    cached = ip_lookup.cached_real_location(db) if enabled else None
+    set_location(
+        real_ip=cached[0] if cached else "",
+        country_code=cached[1] if cached else "",
+        real_location=("ready" if cached else "loading") if enabled else "disabled",
+        real_confirmed=False,
+        vpn_ip="",
+        vpn_country_code="",
+        vpn_location="idle" if enabled else "disabled",
+    )
+
+
+def refresh_original_location(db):
+    """DashboardViewModel.refreshOriginalLocation, only while no tunnel is up.
+
+    Returns True when a service answered. A failure shows "unknown" only when
+    nothing was shown yet, so a flaky network never hides a known address.
     """
-    last_error = None
-    for url, ip_key, cc_key in LOCATION_PROVIDERS:
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": "pvpn-next"})
-            with urllib.request.urlopen(request, timeout=5) as response:
-                data = json.loads(response.read().decode())
-            if not isinstance(data, dict) or data.get("status") == "fail":
-                last_error = "provider rejected the request"
-                continue
-            ip = str(data.get(ip_key) or "")
-            if not ip:
-                last_error = "provider returned no address"
-                continue
-            country_code = str(data.get(cc_key) or "").upper() if cc_key else ""
-            return ip, country_code, None
-        except Exception as e:
-            last_error = e
-    return "", "", last_error
+    if tunnel_is_active():
+        return False
+    found = ip_lookup.fetch_location(db, is_russian_region(), should_abort=tunnel_is_active)
+    # The tunnel may have come up while the request was in flight.
+    if tunnel_is_active():
+        return False
+    if not found:
+        with location_state["lock"]:
+            shown = bool(location_state["real_ip"])
+        if not shown:
+            set_location(real_location="unknown")
+        return False
+    ip, country = found
+    set_location(real_ip=ip, country_code=country, real_location="ready", real_confirmed=True,
+                 last_check=time.time())
+    ip_lookup.set_cached_real_location(db, ip, country)
+    return True
+
+
+def refresh_vpn_location(db):
+    """DashboardViewModel.fetchVpnLocation: the address the selected services see now."""
+    with location_state["lock"]:
+        original = location_state["real_ip"] if location_state["real_confirmed"] else None
+    set_location(vpn_location="loading")
+    ip, country = ip_lookup.fetch_vpn_location(
+        db, original, active_exit_country(db), is_russian_region(), still_connected=location_tunnel_up)
+    if not location_tunnel_up():
+        return False
+    if ip:
+        set_location(vpn_ip=ip, vpn_country_code=country, vpn_location="ready")
+        return True
+    set_location(vpn_ip="", vpn_country_code="", vpn_location="unknown")
+    print("[WARNING] No selected IP service answered through the VPN.", flush=True)
+    return False
+
 
 def location_tracker():
-    """Background thread to fetch real IP and country code.
+    """Background thread for the dashboard addresses.
 
-    Never on the critical path: the UI renders a masked address until this
-    thread manages to reach a provider.
+    Never on the critical path. Only the services enabled under IP address
+    services are contacted; with none enabled nothing is requested at all.
     """
-    last_vpn_state = None
-    failures = 0
+    last_enabled = None
+    last_up = None
+    next_real = 0.0
+    next_vpn_retry = 0.0
     while True:
         try:
             db = Database()
-            routing_file = os.path.join(db.db_path.replace("protonvpn.db", "routing_state.json"))
-            vpn_active = os.path.exists(routing_file)
-
-            # Force refresh if VPN state changed
-            force = False
-            if vpn_active != last_vpn_state:
-                force = True
-                last_vpn_state = vpn_active
-                # Clear IP immediately on state change to show "..." in UI
+            enabled = tuple(ip_lookup.ordered_enabled(db))
+            if enabled != last_enabled:
+                last_enabled = enabled
+                reset_location(db, enabled)
+                last_up = None
+                next_real = 0.0
+            up = location_tunnel_up()
+            now = time.time()
+            if not enabled:
+                last_up = up
+            elif up != last_up:
+                last_up = up
+                if up:
+                    if not refresh_vpn_location(db):
+                        next_vpn_retry = time.time() + VPN_LOCATION_RETRY_SECONDS
+                else:
+                    set_location(vpn_ip="", vpn_country_code="", vpn_location="idle")
+                    # The address may have changed while the tunnel was up.
+                    next_real = 0.0
+            elif up and now >= next_vpn_retry:
                 with location_state["lock"]:
-                    location_state["real_ip"] = ""
-                    location_state["country_code"] = ""
-                notify_status_change()
-                if vpn_active:
-                    time.sleep(2) # Give VPN time to stabilize routing
-
-            new_ip, new_cc, error = fetch_public_location()
-            if new_ip:
-                with location_state["lock"]:
-                    changed = location_state["real_ip"] != new_ip
-                    location_state["country_code"] = new_cc or location_state["country_code"]
-                    location_state["real_ip"] = new_ip
-                    location_state["last_check"] = time.time()
-                failures = 0
-                if changed or force:
-                    notify_status_change()
-            else:
-                # Only the first failure of a streak is logged: a network that
-                # keeps resetting connections would otherwise flood the log with
-                # one identical line every retry.
-                failures += 1
-                if failures == 1:
-                    print(f"[WARNING] Public IP unavailable, the UI keeps a masked address: {error}", flush=True)
-
-            # Back off instead of hammering a network that is already failing.
-            with location_state["lock"]:
-                have_ip = bool(location_state["real_ip"])
-            sleep_time = 300 if have_ip else min(30 * (2 ** min(failures, 3)), 300)
-            time.sleep(sleep_time)
-
-        except Exception:
-            time.sleep(60)
+                    unknown = location_state["vpn_location"] == "unknown"
+                if unknown and not refresh_vpn_location(db):
+                    next_vpn_retry = time.time() + VPN_LOCATION_RETRY_SECONDS
+            if enabled and not tunnel_is_active() and time.time() >= next_real:
+                ok = refresh_original_location(db)
+                next_real = time.time() + (REAL_LOCATION_REFRESH_SECONDS if ok else REAL_LOCATION_RETRY_SECONDS)
+            location_wakeup.wait(1)
+            location_wakeup.clear()
+        except Exception as e:
+            print(f"[WARNING] Location tracker: {e}", flush=True)
+            time.sleep(5)
 
 class SudoRequiredError(Exception):
     def __init__(self, message="Sudo password is required", incorrect=False):
@@ -746,8 +816,8 @@ def get_current_status_dict():
 
         # Fetch location data
         with location_state["lock"]:
-            country_code = location_state["country_code"]
-            real_ip = location_state["real_ip"] or db.get_setting("current_real_ip", "")
+            location = {key: location_state[key] for key in (
+                "country_code", "real_ip", "real_location", "vpn_ip", "vpn_country_code", "vpn_location")}
 
         status_data = {
             "logged_in": logged_in,
@@ -755,8 +825,14 @@ def get_current_status_dict():
             "bypass_enabled": api_bypass.is_enabled(db),
             "active_server": db.get_setting("active_server_name", ""),
             "connecting_server": status_state.get("connecting_server", ""),
-            "real_ip": real_ip,
-            "country_code": country_code,
+            # Real address: only ever answered without a tunnel.
+            "real_ip": location["real_ip"],
+            "country_code": location["country_code"],
+            "real_location": location["real_location"],
+            # What the selected IP services see through the tunnel.
+            "vpn_ip": location["vpn_ip"] if current_state == "CONNECTED" else "",
+            "vpn_country_code": location["vpn_country_code"] if current_state == "CONNECTED" else "",
+            "vpn_location": location["vpn_location"] if current_state == "CONNECTED" else "idle",
             "timezone_country_code": get_country_from_timezone(),
             "max_tier": max_tier,
             "uid": session.get("uid", "N/A") if logged_in else "N/A",
@@ -1126,6 +1202,29 @@ def set_bypass():
     print(f"-> API Bypass changed to: {api_bypass.describe(db)}", flush=True)
     notify_status_change()
     return bypass_state_response(db, strategy=api_bypass.status_value(db))
+
+
+@app.route("/api/settings/ip-lookup", methods=["GET"])
+def get_ip_lookup():
+    return jsonify({"success": True, "ip_lookup": ip_lookup.state(Database())})
+
+
+@app.route("/api/settings/ip-lookup", methods=["POST"])
+def set_ip_lookup():
+    """Body: {ids: [service id], enabled: bool}. Unknown ids are ignored like on Android."""
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids")
+    enabled = data.get("enabled")
+    if (not isinstance(ids, list) or not all(isinstance(item, str) for item in ids)
+            or not isinstance(enabled, bool)):
+        return jsonify({"success": False, "error": "Expected ids (list of strings) and enabled (boolean)."}), 400
+    db = Database()
+    try:
+        ip_lookup.set_enabled(db, ids, enabled)
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+    location_wakeup.set()
+    return jsonify({"success": True, "ip_lookup": ip_lookup.state(db)})
 
 
 @app.route("/api/settings/bypass/proxy", methods=["POST"])
