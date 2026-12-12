@@ -81,8 +81,11 @@
               
               ln -sf $out/lib/pvpn-next/pvpn-next $out/bin/pvpn-next
 
+              # ip, nft and iptables are called by name for routes, the kill
+              # switch and split tunneling; --suffix lets system versions win.
               wrapProgram $out/lib/pvpn-next/pvpn-next \
                 --prefix PATH : ${nixpkgs.lib.makeBinPath [ pkgs.sudo ]} \
+                --suffix PATH : ${nixpkgs.lib.makeBinPath [ pkgs.iproute2 pkgs.nftables pkgs.iptables ]} \
                 --set PYTHONPATH "${pythonEnv}/${pkgs.python3.sitePackages}"
             '';
 
