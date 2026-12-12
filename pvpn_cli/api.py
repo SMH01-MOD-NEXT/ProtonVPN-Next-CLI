@@ -403,9 +403,9 @@ def run_cli_elevated(args, sudo_password=None):
     full_cmd = base_cmd + [config_arg, "--gui-mode"] + args
 
     if sys.platform == "linux":
-        # Prefer the narrowly scoped root broker. It accepts only connect and
-        # disconnect, so the GUI never needs a reusable NOPASSWD rule.
-        if args and args[0] in ("connect", "disconnect"):
+        # Prefer the narrowly scoped root broker. It accepts only connect,
+        # disconnect and killswitch, so the GUI never needs a reusable NOPASSWD rule.
+        if args and args[0] in ("connect", "disconnect", "killswitch"):
             from pvpn_cli.privileged_service import (
                 PrivilegedServiceError,
                 PrivilegedServiceUnavailable,
@@ -616,6 +616,26 @@ def traffic_tracker():
             pass
         time.sleep(1)
 
+def kill_switch_blocking(db, vpn_state):
+    """True when the kill switch holds traffic because the tunnel is gone."""
+    if sys.platform != "linux" or vpn_state in ("CONNECTING", "DISCONNECTING"):
+        return False
+    if db.get_setting("kill_switch", "false") != "true":
+        return False
+    from pvpn_cli.routing import get_config_dir
+    state_file = os.path.join(get_config_dir(), "routing_state.json")
+    if not os.path.isfile(state_file):
+        return False
+    try:
+        with open(state_file, "r") as f:
+            state = json.load(f)
+        if isinstance(state, dict) and state.get("killswitch") is False:
+            return False  # e.g. split include mode: nothing was installed
+    except (OSError, ValueError):
+        pass  # root-owned state file: fall back to the setting
+    return not tunnel_is_active()
+
+
 def get_current_status_dict():
     try:
         db = Database()
@@ -675,6 +695,8 @@ def get_current_status_dict():
             "connection_verification_mode": db.get_setting("connection_verification_mode", "handshake"),
             "handshake_timeout_seconds": db.get_setting("handshake_timeout_seconds", "5"),
             "handshake_verified": handshake_state["verified"],
+            "kill_switch": db.get_setting("kill_switch", "false") == "true",
+            "kill_switch_blocking": kill_switch_blocking(db, current_state),
             "os": sys.platform
         }
 
@@ -1151,6 +1173,27 @@ def get_settings():
         settings[key] = db.get_setting(key, default)
     return jsonify({"success": True, "settings": settings})
 
+def apply_kill_switch_now(enabled):
+    """Apply the kill switch to a live or dropped tunnel. Returns a warning or None."""
+    from pvpn_cli.routing import get_config_dir
+    if not os.path.exists(os.path.join(get_config_dir(), "routing_state.json")):
+        return None  # Nothing is running; the next connection reads the setting.
+    if not connection_operation_lock.acquire(blocking=False):
+        return "Kill switch will be applied after the current VPN operation"
+    try:
+        output = run_cli_elevated(["killswitch", "on" if enabled else "off"])
+        for line in (output or "").splitlines():
+            print(line, flush=True)
+        return None
+    except SudoRequiredError:
+        return "Administrator rights are required to apply the kill switch now"
+    except Exception as exc:
+        return f"Kill switch could not be applied: {exc}"
+    finally:
+        connection_operation_lock.release()
+        notify_status_change()
+
+
 @app.route("/api/settings", methods=["POST"])
 def update_settings():
     db = Database()
@@ -1216,7 +1259,19 @@ def update_settings():
         print(msg, flush=True)
         messages.append(msg)
 
-    return jsonify({"success": True, "messages": messages})
+    # The kill switch reacts immediately: turning it off has to unblock a
+    # dropped tunnel, turning it on has to protect the one that is running.
+    warning = None
+    if "kill_switch" in data and sys.platform == "linux":
+        warning = apply_kill_switch_now(db.get_setting("kill_switch", "false") == "true")
+        if warning:
+            print(f"[WARNING] {warning}", flush=True)
+            messages.append(warning)
+
+    response = {"success": True, "messages": messages}
+    if warning:
+        response["warning"] = warning
+    return jsonify(response)
 
 def load_split_config_file(config_path):
     """Deprecated: kept for callers that still read the raw file."""
