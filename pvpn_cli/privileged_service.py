@@ -87,7 +87,7 @@ def _validate_config_dir(value: Any, uid: int) -> tuple[str, str]:
 
 
 def _validate_action_args(action: Any, args: Any) -> list[str]:
-    if action not in ("connect", "disconnect"):
+    if action not in ("connect", "disconnect", "killswitch"):
         raise ValueError("Unsupported privileged action")
     if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
         raise ValueError("args must be a list of strings")
@@ -97,6 +97,12 @@ def _validate_action_args(action: Any, args: Any) -> list[str]:
     if action == "disconnect":
         if args != ["disconnect"]:
             raise ValueError("disconnect accepts no arguments")
+        return args
+
+    if action == "killswitch":
+        # Exactly two fixed forms: nothing user-controlled reaches nft from here.
+        if args not in (["killswitch", "on"], ["killswitch", "off"]):
+            raise ValueError("killswitch accepts only on or off")
         return args
 
     if not (2 <= len(args) <= 4) or args[0] != "connect":

@@ -231,7 +231,7 @@ class RoutingManager:
         targets = model.build_targets(config={"items": items, "enabled": True})
         return list(targets.v4) + list(targets.v6), list(targets.apps)
 
-    def start_vpn(self, vpn_ip: str, engine_path: str, config_path: str, log_path: str, awg_ip: str = "10.2.0.2", awg_iface: str = "awg0", dns_ips: str = "10.2.0.1", split_cfg=None, db_allow_lan=None):
+    def start_vpn(self, vpn_ip: str, engine_path: str, config_path: str, log_path: str, awg_ip: str = "10.2.0.2", awg_iface: str = "awg0", dns_ips: str = "10.2.0.1", split_cfg=None, db_allow_lan=None, kill_switch=None):
         # The broker reads server/settings data from a user-owned database. Treat
         # every networking value as untrusted before it reaches the root shell.
         try:
@@ -411,6 +411,14 @@ class RoutingManager:
             # We don't save any state because routes attached to awg0 will automatically vanish when it dies.
             state["ipv6_disabled_originally"] = False
             state["dns_backup"] = False
+
+            # Engage the kill switch before the engine starts, so neither the
+            # first connect nor a reconnect has a window where traffic leaks.
+            state["tun_iface"] = awg_iface
+            state["split_routes_all"] = split_route_everything
+            state["killswitch"] = self._engage_killswitch(
+                awg_iface, vpn_ip, exclude_lan, exclude_ips, split_route_everything, kill_switch
+            )
             
             with open_regular_no_follow(
                 self.state_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, "w"
@@ -453,6 +461,8 @@ done
                             details = errors.read()
                     except Exception:
                         details = ""
+                    # A failed connect must not leave the machine offline.
+                    self._release_killswitch()
                     raise RuntimeError(
                         "VPN engine exited immediately after launch"
                         + (f": {details.strip()}" if details else "")
@@ -492,6 +502,7 @@ echo "-> VPN is running in the background. Use 'disconnect' to stop."
 """
             result = subprocess.run(self._elevate(["sh", "-c", script]))
             if result.returncode != 0:
+                self._release_killswitch()
                 try:
                     os.remove(self.state_file)
                 except FileNotFoundError:
@@ -626,11 +637,75 @@ echo "-> VPN is running in the background. Use 'disconnect' to stop."
         except Exception as exc:
             print(f"[WARNING] Split tunneling teardown error: {exc}")
 
-    def teardown_routing(self):
+    def load_state(self):
+        """Return routing_state.json as a dict, or None when absent or unreadable."""
+        try:
+            with open_regular_no_follow(self.state_file, os.O_RDONLY, "r") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return state if isinstance(state, dict) else None
+
+    def _engage_killswitch(self, tun_iface, vpn_ip, allow_lan, bypass_ips, routes_all, enabled=None):
+        """Install the kill switch when the user enabled it. Returns whether it is engaged."""
+        if self.is_windows:
+            return False
+        from pvpn_cli import killswitch
+
+        if enabled is None:
+            try:
+                from pvpn_cli.database import Database
+                enabled = Database().get_setting("kill_switch", "false") == "true"
+            except Exception:
+                enabled = False
+        if not enabled:
+            # A table left by an older session must not outlive a disabled setting.
+            killswitch.release(self._elevate)
+            return False
+        if not routes_all:
+            print(
+                "[WARNING] Kill switch is not applied in split tunneling include mode: "
+                "traffic outside the selected items is meant to bypass the VPN.",
+                flush=True,
+            )
+            killswitch.release(self._elevate)
+            return False
+        try:
+            killswitch.engage(
+                tun_iface,
+                [vpn_ip],
+                allow_lan=allow_lan,
+                bypass_ips=bypass_ips,
+                elevate=self._elevate,
+            )
+        except killswitch.KillSwitchError as exc:
+            print(f"[WARNING] Kill switch could not be enabled: {exc}", flush=True)
+            return False
+        print("-> Kill switch engaged: traffic outside the tunnel is blocked.", flush=True)
+        return True
+
+    def _release_killswitch(self):
+        if self.is_windows:
+            return
+        try:
+            from pvpn_cli import killswitch
+
+            if killswitch.release(self._elevate):
+                print("-> Kill switch released.", flush=True)
+        except Exception as exc:
+            print(f"[WARNING] Kill switch release error: {exc}", flush=True)
+
+    def teardown_routing(self, keep_killswitch=False):
         # Split artifacts have their own state file and helper process. Remove
         # them even when routing_state.json was lost, truncated, or belongs to
         # an older build; this is essential after a crash or reboot.
         self._teardown_split_tunneling()
+
+        # An explicit disconnect lifts the kill switch; reconnect attempts keep
+        # it so the retry loop never opens a gap. The table is removed even
+        # when routing_state.json is gone, e.g. after a crash.
+        if not keep_killswitch:
+            self._release_killswitch()
 
         if not os.path.exists(self.state_file):
             return

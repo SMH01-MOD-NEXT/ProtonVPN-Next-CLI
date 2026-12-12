@@ -337,6 +337,7 @@ def do_connect(server_name: str, awg_str: str, port=None):
     # Read user-owned configuration once, before any privileged work starts.
     prepared_split_cfg = rm._get_split_config()
     prepared_allow_lan = db.get_setting("allow_lan", "false") == "true"
+    prepared_kill_switch = db.get_setting("kill_switch", "false") == "true"
 
     from pvpn_cli.handshake import (
         MAX_CONNECT_ATTEMPTS,
@@ -369,6 +370,7 @@ def do_connect(server_name: str, awg_str: str, port=None):
                 dns_ips=dns_ips,
                 split_cfg=prepared_split_cfg,
                 db_allow_lan=prepared_allow_lan,
+                kill_switch=prepared_kill_switch,
             )
 
             if verification_mode == MODE_DISABLED:
@@ -384,7 +386,12 @@ def do_connect(server_name: str, awg_str: str, port=None):
                 f"(attempt {attempt}/{MAX_CONNECT_ATTEMPTS}).{Colors.ENDC}",
                 flush=True,
             )
-            do_disconnect(exit_on_success=False)
+            # Keep the kill switch across retries. The last failure lifts it so
+            # a failed connect never leaves the machine offline without a tunnel.
+            do_disconnect(
+                exit_on_success=False,
+                keep_killswitch=attempt < MAX_CONNECT_ATTEMPTS,
+            )
             if attempt == MAX_CONNECT_ATTEMPTS:
                 print(
                     "[ERROR] The server never answered a handshake. "
@@ -405,7 +412,7 @@ def do_connect(server_name: str, awg_str: str, port=None):
         sys.exit(0)
 
 
-def do_disconnect(exit_on_success=True):
+def do_disconnect(exit_on_success=True, keep_killswitch=False):
     import subprocess
     import shutil
 
@@ -428,7 +435,7 @@ def do_disconnect(exit_on_success=True):
     print(f"-> Config dir is {get_config_dir()}", flush=True)
     uid = os.geteuid() if hasattr(os, 'geteuid') else 'N/A'
     print(f"-> UID is {uid}, SUDO_USER is {os.environ.get('SUDO_USER')}", flush=True)
-    RoutingManager(elevate_cmd).teardown_routing()
+    RoutingManager(elevate_cmd).teardown_routing(keep_killswitch=keep_killswitch)
     
     import socket
     try:
@@ -452,3 +459,60 @@ def do_disconnect(exit_on_success=True):
             subprocess.run(pkill_cmd)
             
     print("-> VPN disconnected.", flush=True)
+
+
+def do_killswitch(value):
+    """Apply the kill switch setting to the running tunnel right away (Linux only)."""
+    import shutil
+
+    value = (value or "").strip().lower()
+    if value not in ("on", "off"):
+        print("[ERROR] Use 'killswitch on' or 'killswitch off'.")
+        sys.exit(2)
+    if platform.system() != "Linux":
+        print("[WARNING] The kill switch is only available on Linux.")
+        return
+
+    if os.geteuid() != 0:
+        # The setting lives in the user's database. Store it before elevating so
+        # the root child never has to write user-owned files.
+        from pvpn_cli.database import Database
+
+        Database().set_setting("kill_switch", "true" if value == "on" else "false")
+        if elevate_command_linux(["killswitch", value]):
+            return
+        elevate_cmd = "doas" if shutil.which("doas") else ("sudo" if shutil.which("sudo") else "")
+    else:
+        elevate_cmd = ""
+
+    from pvpn_cli import killswitch
+    from pvpn_cli.routing import RoutingManager
+
+    rm = RoutingManager(elevate_cmd)
+    if value == "off":
+        if killswitch.release(rm._elevate):
+            print("-> Kill switch released. Traffic outside the VPN is allowed again.", flush=True)
+        else:
+            print("-> Kill switch is not active.", flush=True)
+        return
+
+    state = rm.load_state()
+    if not state or not state.get("vpn_ip") or state.get("os") == "win32":
+        print("-> Kill switch is enabled and will engage on the next connection.", flush=True)
+        return
+    if not state.get("split_routes_all", True):
+        print("[WARNING] Kill switch is not applied in split tunneling include mode.", flush=True)
+        return
+    try:
+        # Every value from the state file is validated again by build_ruleset.
+        killswitch.engage(
+            state.get("tun_iface") or "awg0",
+            [state["vpn_ip"]],
+            allow_lan=bool(state.get("exclude_lan")),
+            bypass_ips=state.get("ips") or [],
+            elevate=rm._elevate,
+        )
+    except killswitch.KillSwitchError as exc:
+        print(f"[ERROR] Kill switch could not be enabled: {exc}", flush=True)
+        sys.exit(1)
+    print("-> Kill switch engaged: traffic outside the tunnel is blocked.", flush=True)

@@ -17,7 +17,7 @@ from pvpn_cli.cli.commands.auth import (
     do_register_extended_cert,
     do_trigger_captcha,
 )
-from pvpn_cli.cli.commands.connection import do_connect, do_disconnect, do_status
+from pvpn_cli.cli.commands.connection import do_connect, do_disconnect, do_killswitch, do_status
 from pvpn_cli.cli.commands.daemon import (
     do_daemon,
     do_manage_daemon,
@@ -129,6 +129,12 @@ def run_cli(args_list=None):
     
     # disconnect command
     subparsers.add_parser("disconnect", help="Disconnect the active VPN tunnel")
+
+    # kill switch command
+    killswitch_parser = subparsers.add_parser(
+        "killswitch", help="Turn the Linux kill switch on or off (applies immediately)"
+    )
+    killswitch_parser.add_argument("state", choices=["on", "off"], help="on or off")
     
     # awg-logs command
     subparsers.add_parser("awg-logs", help="View AmneziaWG engine logs (Handshake, Keepalive, etc.)")
@@ -313,6 +319,8 @@ def run_cli(args_list=None):
         do_status()
     elif args.command == "disconnect":
         do_disconnect()
+    elif args.command == "killswitch":
+        do_killswitch(args.state)
     elif args.command == "awg-logs":
         do_awg_logs()
     elif args.command == "client-logs":
