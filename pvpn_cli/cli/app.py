@@ -511,9 +511,11 @@ def main():
         try:
             run_cli(sys.argv[1:])
         except SystemExit:
-            pass
+            # Keep the exit code: the GUI tells a failed connect from a good one
+            # by it. Swallowing it turned every [ERROR] into success.
+            raise
         except KeyboardInterrupt:
-            pass
+            sys.exit(130)
         except BaseException:
             import traceback
             traceback.print_exc()
