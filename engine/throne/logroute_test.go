@@ -45,7 +45,7 @@ func TestPumpLogsSplitsStreams(t *testing.T) {
 		"ERROR[0001] endpoint/wireguard[proxy]: failed to send handshake initiation: no route",
 	}, "\n")
 	var stdout, stderr bytes.Buffer
-	pumpLogs(strings.NewReader(input), &stdout, &stderr)
+	pumpLogs(strings.NewReader(input), &stdout, &stderr, nil)
 
 	out := stdout.String()
 	if strings.Count(out, "\n") != 3 || !strings.Contains(out, "Received handshake response") {
