@@ -42,7 +42,7 @@ def do_list_servers():
         max_tier = 0
 
     try:
-        from babel import Locale
+        from babel import Locale, UnknownLocaleError
         import locale
 
         lang = 'en'
@@ -61,7 +61,14 @@ def do_list_servers():
         except Exception:
             pass
 
-        sys_locale = Locale.parse(lang)
+        # The C/POSIX locale (containers, services, LANG unset) is not a
+        # language, and an unknown code must not take the server list down.
+        if lang.lower() in ("", "c", "posix"):
+            lang = 'en'
+        try:
+            sys_locale = Locale.parse(lang)
+        except (ValueError, UnknownLocaleError):
+            sys_locale = Locale.parse('en')
         territories = sys_locale.territories
     except ImportError:
         territories = {}
