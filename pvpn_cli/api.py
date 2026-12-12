@@ -63,6 +63,9 @@ location_state = {
 # Global state for status updates
 status_state = {
     "vpn_state": "UNKNOWN",
+    # Server a connect is working on, so the GUI can show it before the CLI
+    # stores active_server_name (Quick Connect resolves it only here).
+    "connecting_server": "",
     "subscribers": [],
     "lock": threading.Lock()
 }
@@ -71,6 +74,23 @@ status_state = {
 # display state may be reconstructed from disk after a GUI restart, so it must
 # never be used as a mutex.
 connection_operation_lock = threading.Lock()
+
+# Set by Disconnect while a connect holds the lock: the connect stops at its
+# next checkpoint and Disconnect then tears down whatever came up.
+connect_cancel = threading.Event()
+
+
+class ConnectCancelled(Exception):
+    pass
+
+def routing_state_exists():
+    """The CLI writes routing_state.json once it starts bringing the tunnel up."""
+    try:
+        from pvpn_cli.routing import get_config_dir
+        return os.path.isfile(os.path.join(get_config_dir(), "routing_state.json"))
+    except Exception:
+        return False
+
 
 def tunnel_is_active():
     """Return whether the tunnel is really usable, not just requested."""
@@ -347,7 +367,52 @@ def location_tracker():
         except Exception:
             time.sleep(60)
 
-class SudoRequiredError(Exception): pass
+class SudoRequiredError(Exception):
+    def __init__(self, message="Sudo password is required", incorrect=False):
+        super().__init__(message)
+        self.incorrect = incorrect
+
+
+def cli_error_line(text):
+    """Return the CLI's own [ERROR] sentence, if it printed one."""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("[ERROR]"):
+            return line[len("[ERROR]"):].strip()
+    return None
+
+
+def cli_error_message(out_str, err_str, returncode):
+    """One readable sentence for the GUI instead of a raw OUT/ERR dump."""
+    detail = cli_error_line(out_str) or cli_error_line(err_str)
+    if detail:
+        return detail
+    lines = [l.strip() for l in (err_str or out_str or "").splitlines() if l.strip()]
+    return lines[-1] if lines else f"VPN command failed with exit code {returncode}"
+
+
+def run_to_files(cmd, env, stdin_text=None):
+    """Run cmd with its output in temp files instead of pipes.
+
+    connect leaves the engine running; if it inherited a pipe, reading that
+    pipe to EOF would block until the next disconnect.
+    """
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        proc = subprocess.Popen(
+            cmd, env=env, stdout=out_f, stderr=err_f,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+        )
+        if stdin_text is not None:
+            proc.stdin.write(stdin_text.encode())
+            proc.stdin.close()
+        proc.wait()
+        out_f.seek(0)
+        err_f.seek(0)
+        out = out_f.read().decode(errors="replace")
+        err = err_f.read().decode(errors="replace")
+    return proc.returncode, out, err
 
 def cleanup_stale_cli_processes():
     """Kill any orphaned pvpn-next.exe processes except api-server and watchdog."""
@@ -444,28 +509,22 @@ def run_cli_elevated(args, sudo_password=None):
 
         elevate_bin = get_best_path("doas") if shutil.which("doas") else (get_best_path("sudo") or "sudo")
 
-        # 1. Try passwordless execution first (Silent check)
+        # 1. Try passwordless execution first (silent check).
         try:
-            check_cmd = [elevate_bin, "-n", "true"]
-            if subprocess.run(check_cmd, env=env, capture_output=True).returncode == 0:
-                # Use run() instead of Popen() to wait for completion and capture output.
-                # Backgrounding here causes race conditions and UI state desync.
-                # sudo/doas reset the environment, so PVPN_GUI_MODE has to be
-                # re-injected inside the elevated command. Without it the CLI
-                # sees a non-tty stdin, re-spawns itself in a terminal emulator
-                # and exits 0 without ever connecting.
-                res = subprocess.run([elevate_bin, "-n", "env", "PVPN_GUI_MODE=1"] + full_cmd, env=env, capture_output=True, text=True)
-                if res.returncode != 0:
-                    err = res.stderr or res.stdout or f"Elevated command failed with code {res.returncode}"
-                    raise Exception(err)
-                return res.stdout
-        except Exception as e:
-            # If it's not a generic exception we just raised, it might be that sudo -n failed
-            # (expected if password required). In that case, we proceed to password prompt.
-            if "Elevated command failed" not in str(e):
-                pass
-            else:
-                raise e
+            passwordless = subprocess.run(
+                [elevate_bin, "-n", "true"], env=env, capture_output=True, timeout=10
+            ).returncode == 0
+        except Exception:
+            passwordless = False
+        if passwordless:
+            # Wait for completion: backgrounding here caused UI state desync.
+            # sudo/doas reset the environment, so PVPN_GUI_MODE is re-injected
+            # inside the elevated command. Without it the CLI sees a non-tty
+            # stdin, re-spawns itself in a terminal emulator and exits 0.
+            rc, out, err = run_to_files([elevate_bin, "-n", "env", "PVPN_GUI_MODE=1"] + full_cmd, env)
+            if rc != 0:
+                raise RuntimeError(cli_error_message(out, err, rc))
+            return out
 
         # Password is required
         if not sudo_password:
@@ -473,7 +532,10 @@ def run_cli_elevated(args, sudo_password=None):
 
         # 2. Sudo with password provided via UI
         sudo_bin = get_best_path("sudo") or "sudo"
-        launch_cmd = [sudo_bin, "-S", "env", "PVPN_GUI_MODE=1"] + full_cmd
+        # -p "" keeps the prompt out of the output; -k makes sudo read the
+        # password even with cached credentials, so it never reaches the CLI's stdin.
+        launch_cmd = [sudo_bin, "-S", "-k", "-p", "", "env", "PVPN_GUI_MODE=1"] + full_cmd
+        validate_cmd = [sudo_bin, "-S", "-k", "-p", "", "-v"]
         
         if sandboxed and systemd_run:
             prefix = [systemd_run, "--user", "--wait", "--quiet", "--pipe", "--property=KillMode=process"]
@@ -481,6 +543,18 @@ def run_cli_elevated(args, sudo_password=None):
                 if env_var in os.environ: prefix.append(f"--setenv={env_var}={os.environ[env_var]}")
             prefix.append(f"--setenv=PATH={env['PATH']}")
             launch_cmd = prefix + launch_cmd
+            validate_cmd = prefix + validate_cmd
+
+        # sudo localises its messages ("Попробуйте ещё раз"), so a wrong password
+        # is detected by validating it first instead of parsing that text.
+        try:
+            check = subprocess.run(validate_cmd, env=env, input=f"{sudo_password}\n",
+                                   capture_output=True, text=True, timeout=30)
+            password_ok = check.returncode == 0
+        except subprocess.TimeoutExpired:
+            password_ok = False
+        if not password_ok:
+            raise SudoRequiredError("Incorrect password", incorrect=True)
 
         try:
             with open("/tmp/pvpn-next-sudo.log", "a") as f:
@@ -506,8 +580,8 @@ def run_cli_elevated(args, sudo_password=None):
             if proc.returncode != 0:
                 err_lower = err_str.lower()
                 if "incorrect password" in err_lower or "sorry, try again" in err_lower or "authentication failure" in err_lower:
-                    raise Exception("Incorrect password")
-                raise Exception(f"Elevation failed. Exit {proc.returncode}\nOUT:\n{out_str}\nERR:\n{err_str}")
+                    raise SudoRequiredError("Incorrect password", incorrect=True)
+                raise RuntimeError(cli_error_message(out_str, err_str, proc.returncode))
             
             return out_str + "\n" + err_str
         except Exception as e:
@@ -677,6 +751,7 @@ def get_current_status_dict():
             "logged_in": logged_in,
             "bypass": db.get_setting("api_bypass", "0"),
             "active_server": db.get_setting("active_server_name", ""),
+            "connecting_server": status_state.get("connecting_server", ""),
             "real_ip": real_ip,
             "country_code": country_code,
             "timezone_country_code": get_country_from_timezone(),
@@ -1185,7 +1260,7 @@ def apply_kill_switch_now(enabled):
         for line in (output or "").splitlines():
             print(line, flush=True)
         return None
-    except SudoRequiredError:
+    except SudoRequiredError as sudo_exc:
         return "Administrator rights are required to apply the kill switch now"
     except Exception as exc:
         return f"Kill switch could not be applied: {exc}"
@@ -1527,6 +1602,9 @@ def vpn_connect():
         cleanup_stale_cli_processes()
         db.add_recent_connection(server)
         print(f"-> GUI Connection request: {server}", flush=True)
+        connect_cancel.clear()
+        with status_state["lock"]:
+            status_state["connecting_server"] = server
 
         # Reconnect based on actual tunnel health, not volatile API memory.
         if tunnel_is_active():
@@ -1560,12 +1638,18 @@ def vpn_connect():
         if connect_output:
             output_parts.append(connect_output)
 
+        if connect_cancel.is_set():
+            raise ConnectCancelled()
         # routing_state.json is written before route setup; wait for awg0 too.
-        deadline = time.time() + 35
+        # Without it the CLI never started a tunnel, so there is nothing to wait for.
+        deadline = time.time() + (35 if routing_state_exists() else 0)
         while not tunnel_is_active() and time.time() < deadline:
+            if connect_cancel.is_set():
+                raise ConnectCancelled()
             time.sleep(0.25)
         if not tunnel_is_active():
-            raise RuntimeError("The VPN CLI exited, but the awg0 tunnel did not come up")
+            raise RuntimeError(cli_error_line(connect_output)
+                               or "The VPN CLI exited, but the awg0 tunnel did not come up")
 
         # The CLI already waited for the handshake; confirm it here so the GUI
         # never shows Connected for a tunnel the peer never answered.
@@ -1574,6 +1658,8 @@ def vpn_connect():
             _mode, handshake_timeout = read_settings()
             deadline = time.time() + handshake_timeout + 2
             while not tunnel_is_verified() and time.time() < deadline:
+                if connect_cancel.is_set():
+                    raise ConnectCancelled()
                 time.sleep(0.25)
             if not tunnel_is_verified():
                 raise RuntimeError("The tunnel came up, but the server never answered a handshake")
@@ -1598,12 +1684,19 @@ def vpn_connect():
             response["profile"] = profile_resolution["profile"]
             response["resolved_server"] = profile_resolution["server"]
         return jsonify(response)
-    except SudoRequiredError:
+    except ConnectCancelled:
+        # Disconnect is waiting for the lock and tears the tunnel down next.
+        print("-> Connect cancelled by the user", flush=True)
+        with status_state["lock"]:
+            status_state["vpn_state"] = "DISCONNECTING"
+        notify_status_change()
+        return jsonify({"success": False, "cancelled": True, "vpn_state": "DISCONNECTING"})
+    except SudoRequiredError as sudo_exc:
         final_state = "CONNECTED" if tunnel_is_active() else "DISCONNECTED"
         with status_state["lock"]:
             status_state["vpn_state"] = final_state
         notify_status_change()
-        return jsonify({"success": False, "requires_password": True, "vpn_state": final_state}), 401
+        return jsonify({"success": False, "requires_password": True, "incorrect_password": getattr(sudo_exc, "incorrect", False), "vpn_state": final_state}), 401
     except Exception as exc:
         final_state = "CONNECTED" if tunnel_is_active() else "DISCONNECTED"
         with status_state["lock"]:
@@ -1616,6 +1709,8 @@ def vpn_connect():
             "vpn_state": final_state,
         }), 400
     finally:
+        with status_state["lock"]:
+            status_state["connecting_server"] = ""
         connection_operation_lock.release()
 
 
@@ -1623,7 +1718,16 @@ def vpn_connect():
 def vpn_disconnect():
     """Disconnect synchronously and return only after awg0 is gone."""
     if not connection_operation_lock.acquire(blocking=False):
-        return jsonify({"success": False, "error": "Another VPN operation is already running"}), 409
+        # Disconnect doubles as "cancel": the running connect stops at its next
+        # checkpoint, then this request tears down whatever it brought up.
+        connect_cancel.set()
+        print("-> Disconnect requested during a VPN operation; cancelling it", flush=True)
+        with status_state["lock"]:
+            status_state["vpn_state"] = "DISCONNECTING"
+        notify_status_change()
+        if not connection_operation_lock.acquire(timeout=90):
+            return jsonify({"success": False, "error": "Another VPN operation is already running"}), 409
+    connect_cancel.clear()
     try:
         cleanup_stale_cli_processes()
         print("-> GUI Disconnect request", flush=True)
@@ -1650,12 +1754,12 @@ def vpn_disconnect():
             "messages": output.splitlines() if output else [],
             "vpn_state": "DISCONNECTED",
         })
-    except SudoRequiredError:
+    except SudoRequiredError as sudo_exc:
         final_state = "CONNECTED" if tunnel_is_active() else "DISCONNECTED"
         with status_state["lock"]:
             status_state["vpn_state"] = final_state
         notify_status_change()
-        return jsonify({"success": False, "requires_password": True, "vpn_state": final_state}), 401
+        return jsonify({"success": False, "requires_password": True, "incorrect_password": getattr(sudo_exc, "incorrect", False), "vpn_state": final_state}), 401
     except Exception as exc:
         final_state = "CONNECTED" if tunnel_is_active() else "DISCONNECTED"
         with status_state["lock"]:
@@ -1701,7 +1805,7 @@ def reconnect_after_handshake_loss():
         notify_status_change()
         try:
             run_cli_elevated(["connect", server])
-        except SudoRequiredError:
+        except SudoRequiredError as sudo_exc:
             # Without the system service an unattended reconnect cannot elevate.
             print("[WARNING] Automatic reconnect needs the privileged service; skipping", flush=True)
         except Exception as exc:
