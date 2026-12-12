@@ -17,10 +17,16 @@
       packages = forAllSystems (system:
         let
           pkgs = pkgsFor system;
+          # Keep in sync with requirements.txt: sentry.py imports the Flask
+          # integration and api.py serves the GUI REST API with Flask.
           pythonEnv = pkgs.python3.withPackages (ps: with ps; [
             cryptography
             babel
             bcrypt
+            psutil
+            flask
+            flask-cors
+            setuptools
             sentry-sdk
           ]);
           
