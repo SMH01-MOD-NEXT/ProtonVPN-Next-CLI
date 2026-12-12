@@ -4,6 +4,7 @@ import urllib.error
 from typing import Dict, Any, List, Optional
 import sqlite3
 from .database import Database
+from . import api_bypass
 from .device_info import DeviceInfoProvider
 
 class ProtonVpnApi:
@@ -11,15 +12,9 @@ class ProtonVpnApi:
         self.db = Database()
         self.device_info = DeviceInfoProvider()
         
-        bypass = self.db.get_setting("api_bypass", "0")
-        if bypass in ("1", "cloudflare"):
-            self.BASE_URL = "https://api.protonnext.qzz.io"
-        elif bypass in ("2", "netlify"):
-            self.BASE_URL = "https://shimmering-stroopwafel-51675e.netlify.app"
-        elif bypass in ("3", "deno"):
-            self.BASE_URL = "https://protonvpn-next-web--main.smh01-mirrors.deno.net/api"
-        else:
-            self.BASE_URL = "https://vpn-api.proton.me"
+        # The API bypass rewrites or reroutes each request in api_bypass.urlopen,
+        # so every call is built against the direct Proton API host.
+        self.BASE_URL = api_bypass.DIRECT_URL
 
     def fetch_servers(self) -> List[Dict[str, Any]]:
         session = self.db.get_session()
@@ -41,7 +36,7 @@ class ProtonVpnApi:
         
         req = urllib.request.Request(url, headers=headers, method='GET')
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 data = json.loads(response.read().decode('utf-8'))
                 
                 if data.get("Code") != 1000:
@@ -74,7 +69,7 @@ class ProtonVpnApi:
 
         req = urllib.request.Request(url, headers=headers, method='GET')
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 data = json.loads(response.read().decode('utf-8'))
                 if data.get("Code") != 1000:
                     raise Exception(f"Failed to fetch loads. Code: {data.get('Code')}")
@@ -129,7 +124,7 @@ class ProtonVpnApi:
         }
         req = urllib.request.Request(url, headers=headers, method='GET')
         try:
-            with urllib.request.urlopen(req, timeout=3) as response:
+            with api_bypass.urlopen(req, timeout=3) as response:
                 data = json.loads(response.read().decode('utf-8'))
                 return data.get("VPN", {}).get("MaxTier", 0)
         except Exception:
@@ -152,7 +147,7 @@ class ProtonVpnApi:
         }
         req = urllib.request.Request(url, headers=headers, method='GET')
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 data = json.loads(response.read().decode('utf-8'))
                 return data
         except urllib.error.HTTPError as e:
@@ -186,7 +181,7 @@ class ProtonVpnApi:
         
         req = urllib.request.Request(url, data=data, headers=headers, method='POST')
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 resp_data = json.loads(response.read().decode('utf-8'))
                 if resp_data.get("Code") != 1000:
                     raise Exception(f"Failed to register cert. Code: {resp_data.get('Code')} Error: {resp_data}")

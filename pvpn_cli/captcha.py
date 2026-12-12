@@ -9,19 +9,39 @@ import json
 import webbrowser
 import socket
 import time
+from . import api_bypass
+
+VERIFY_URL = "https://verify.proton.me"
+VERIFY_API_URL = "https://verify-api.proton.me"
+
+
+def reverse_proxy_base():
+    """Prefix of the reverse proxy in use, to strip from redirects and page URLs."""
+    probe_path = "/__probe"
+    route = api_bypass.resolve_route(VERIFY_URL + probe_path)
+    if route["kind"] == "reverse_proxy":
+        parts = urllib.parse.urlsplit(route["url"])
+        suffix = "/verify" + probe_path
+        if parts.path.endswith(suffix) and not parts.query:
+            return urllib.parse.urlunsplit(
+                (parts.scheme, parts.netloc, parts.path[:-len(suffix)], "", ""))
+    return VERIFY_URL
+
+
+def upstream_url(path):
+    """Maps a local proxy path back to the Proton verification host."""
+    for prefix, origin in (("/verify-api", VERIFY_API_URL), ("/verify", VERIFY_URL)):
+        if path == prefix or path.startswith(prefix + "/") or path.startswith(prefix + "?"):
+            rest = path[len(prefix):]
+            return origin + (rest if rest.startswith("/") else "/" + rest)
+    return VERIFY_URL + path
+
 
 class CaptchaProxyServer:
-    def __init__(self, proxy_base, session_id, user_agent=None):
-        from .database import Database
-        bypass = Database().get_setting("api_bypass", "0")
-        if bypass in ("1", "cloudflare"):
-            self.proxy_base = "https://api.protonnext.qzz.io"
-        elif bypass in ("2", "netlify"):
-            self.proxy_base = "https://shimmering-stroopwafel-51675e.netlify.app"
-        elif bypass in ("3", "deno"):
-            self.proxy_base = "https://protonvpn-next-web--main.smh01-mirrors.deno.net/api"
-        else:
-            self.proxy_base = proxy_base.rstrip('/')
+    def __init__(self, session_id, user_agent=None):
+        # Requests go to the real verify hosts through api_bypass.urlopen, which
+        # applies the selected API bypass like every other Proton API call.
+        self.proxy_base = reverse_proxy_base()
         self.session_id = session_id
         self.user_agent = user_agent
         self.token = None
@@ -120,7 +140,7 @@ class CaptchaProxyServer:
                 elif not path.startswith('/verify-api') and not path.startswith('/verify'):
                     path = '/verify' + path
 
-                target_url = parent.proxy_base + path
+                target_url = upstream_url(path)
                 req = urllib.request.Request(target_url, method=method)
                 
                 # Copy headers except those that cause issues
@@ -153,10 +173,8 @@ class CaptchaProxyServer:
                     def redirect_request(self, req, fp, code, msg, headers, newurl):
                         return None
                 
-                opener = urllib.request.build_opener(NoRedirectHandler)
-
                 try:
-                    res = opener.open(req)
+                    res = api_bypass.urlopen(req, extra_handlers=(NoRedirectHandler,))
                     body = res.read()
                     headers = res.headers
                     status = res.status
@@ -181,12 +199,12 @@ class CaptchaProxyServer:
                         is_html = True
                         
                     if k_lower == 'location':
-                        if v.startswith(parent.proxy_base):
-                            v = v.replace(parent.proxy_base, '')
-                        elif v.startswith('https://verify.proton.me'):
-                            v = v.replace('https://verify.proton.me', '/verify')
-                        elif v.startswith('https://verify-api.proton.me'):
-                            v = v.replace('https://verify-api.proton.me', '/verify-api')
+                        if v.startswith(VERIFY_API_URL):
+                            v = '/verify-api' + v[len(VERIFY_API_URL):]
+                        elif v.startswith(VERIFY_URL):
+                            v = '/verify' + v[len(VERIFY_URL):]
+                        elif parent.proxy_base != VERIFY_URL and v.startswith(parent.proxy_base):
+                            v = v[len(parent.proxy_base):]
                             
                     self.send_header(k, v)
                 

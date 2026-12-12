@@ -6,21 +6,16 @@ import urllib.error
 from typing import Dict, Any, Tuple
 from .device_info import DeviceInfoProvider
 from .database import Database
+from . import api_bypass
 
 class ProtonAuthApi:
     def __init__(self):
         self.device_info = DeviceInfoProvider()
         self.db = Database()
         
-        bypass = self.db.get_setting("api_bypass", "0")
-        if bypass in ("1", "cloudflare"):
-            self.BASE_URL = "https://api.protonnext.qzz.io"
-        elif bypass in ("2", "netlify"):
-            self.BASE_URL = "https://shimmering-stroopwafel-51675e.netlify.app"
-        elif bypass in ("3", "deno"):
-            self.BASE_URL = "https://protonvpn-next-web--main.smh01-mirrors.deno.net/api"
-        else:
-            self.BASE_URL = "https://vpn-api.proton.me"
+        # The API bypass rewrites or reroutes each request in api_bypass.urlopen,
+        # so every call is built against the direct Proton API host.
+        self.BASE_URL = api_bypass.DIRECT_URL
         
         # Setup common headers according to NetworkModule.kt
         self.headers = {
@@ -43,7 +38,7 @@ class ProtonAuthApi:
             print(f"[DEBUG] Payload: {json.dumps(payload, indent=2)}")
             
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 resp_data = json.loads(response.read().decode('utf-8'))
                 if getattr(self, 'debug', False):
                     print(f"[DEBUG] Response Status: {response.status}")
@@ -73,7 +68,7 @@ class ProtonAuthApi:
             print(f"[DEBUG] Headers: {json.dumps(headers, indent=2)}")
             
         try:
-            with urllib.request.urlopen(req) as response:
+            with api_bypass.urlopen(req) as response:
                 resp_data = json.loads(response.read().decode('utf-8'))
                 if getattr(self, 'debug', False):
                     print(f"[DEBUG] Response Status: {response.status}")
@@ -160,8 +155,8 @@ class ProtonAuthApi:
             raise Exception(f"Captcha required but no WebUrl provided: {error_data}")
             
         from .captcha import CaptchaProxyServer
-        # For simplicity, we use deno proxy to circumvent DPI
-        proxy = CaptchaProxyServer("https://protonvpn-next-web--main.smh01-mirrors.deno.net/api", session_id, user_agent=self.headers.get("User-Agent"))
+        # The captcha page follows the same API bypass as every other request.
+        proxy = CaptchaProxyServer(session_id, user_agent=self.headers.get("User-Agent"))
         token = proxy.start_and_wait(web_url)
         return token
 
