@@ -251,6 +251,12 @@ class Database:
                 return dict(row)
             return None
 
+    def clear_session(self):
+        """Forget the Proton session and its WireGuard certificate (logout)."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM sessions WHERE id = 1")
+            conn.commit()
+
     def update_certificate(self, wg_private_key: str, wg_certificate: str, expires_at: int, refresh_at: int = 0):
         with self._get_connection() as conn:
             cursor = conn.cursor()

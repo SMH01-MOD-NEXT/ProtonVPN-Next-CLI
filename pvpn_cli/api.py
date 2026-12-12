@@ -698,6 +698,20 @@ def get_current_status_dict():
 def get_status():
     return jsonify(get_current_status_dict())
 
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    """Port of the Android logout row: drop the session so the GUI returns to the welcome flow."""
+    state = str(get_current_status_dict().get("vpn_state", "")).upper()
+    if state not in ("", "DISCONNECTED", "UNKNOWN", "ERROR"):
+        # Tearing the tunnel down needs elevation, so the GUI disconnects first and retries.
+        return jsonify({"success": False, "error": "Disconnect the VPN before logging out"}), 409
+    db = Database()
+    db.clear_session()
+    with last_status_cache["lock"]:
+        last_status_cache["data"] = None
+    print("-> Logged out, session cleared", flush=True)
+    return jsonify({"success": True})
+
 @app.route("/api/login/guest", methods=["POST"])
 def login_guest():
     api = ProtonAuthApi()
@@ -1074,6 +1088,39 @@ def current_custom_dns(db):
     return load_custom_dns_profiles(db).get(active, "")
 
 
+# Settings that exist on Android and are now backed by the Throne core. Values are stored as
+# strings like the rest of the settings table; defaults mirror SettingsManager.kt.
+ANDROID_PARITY_DEFAULTS = {
+    "reconnect_hint": "true",
+    "notifications_enabled": "true",
+    "server_load_display_mode": "all",
+    "netshield_enabled": "false",
+    "ip_rotation_enabled": "false",
+    "ip_rotation_keep_country": "true",
+    "ai_enabled": "false",
+    "ota_check_frequency": "daily",
+    "error_reporting": "false",
+}
+
+# Closed value sets, so a malformed GUI request cannot store something the readers do not expect.
+ANDROID_PARITY_CHOICES = {
+    "server_load_display_mode": {"all", "line", "percent", "hidden"},
+    "ota_check_frequency": {"hourly", "daily", "weekly", "monthly", "disabled"},
+}
+
+
+def normalize_parity_value(key, value):
+    """Return the stored form of an Android-parity setting, or None when the value is invalid."""
+    text = str(value).strip().lower()
+    if key in ANDROID_PARITY_CHOICES:
+        return text if text in ANDROID_PARITY_CHOICES[key] else None
+    if text in ("true", "1", "yes", "on"):
+        return "true"
+    if text in ("false", "0", "no", "off"):
+        return "false"
+    return None
+
+
 @app.route("/api/settings", methods=["GET"])
 def get_settings():
     from pvpn_cli.routing import split_tunneling_enabled
@@ -1099,6 +1146,9 @@ def get_settings():
         "default_connect_server": db.get_setting("default_connect_server", ""),
         "extended_cert": db.get_setting("extended_cert", "false")
     }
+    # Keys added for parity with the Android settings screen; defaults match SettingsManager.kt.
+    for key, default in ANDROID_PARITY_DEFAULTS.items():
+        settings[key] = db.get_setting(key, default)
     return jsonify({"success": True, "settings": settings})
 
 @app.route("/api/settings", methods=["POST"])
@@ -1115,6 +1165,15 @@ def update_settings():
     ]
     from pvpn_cli.handshake import normalize_mode, normalize_timeout
     for key, value in data.items():
+        if key in ANDROID_PARITY_DEFAULTS:
+            stored = normalize_parity_value(key, value)
+            if stored is None:
+                return jsonify({"success": False, "error": f"Invalid value for {key}"}), 400
+            db.set_setting(key, stored)
+            msg = f"-> Setting changed: {key} = {stored}"
+            print(msg, flush=True)
+            messages.append(msg)
+            continue
         if key in allowed_keys:
             # Verification values come from the GUI, so clamp them exactly like the CLI does.
             if key == "connection_verification_mode":
