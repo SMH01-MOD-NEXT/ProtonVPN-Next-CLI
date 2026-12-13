@@ -345,8 +345,13 @@ def save_config(config: dict) -> dict:
     return normalized
 
 
-def update_config(patch: dict) -> dict:
-    """Merge a partial update (what the GUI posts) into the stored config."""
+def update_config(patch: dict, db=None) -> dict:
+    """Merge a partial update (what the GUI posts) into the stored config.
+
+    ``enabled`` is mirrored into the database as well: master_enabled() reads
+    the database first, so switching off through this path used to leave the
+    old routes in place on the live tunnel.
+    """
     current = load_config()
     if not isinstance(patch, dict):
         return current
@@ -358,7 +363,17 @@ def update_config(patch: dict) -> dict:
     if "items" in patch or "split_items" in patch:
         merged["items"] = patch.get("items", patch.get("split_items"))
         merged.pop("split_items", None)
-    return save_config(merged)
+    saved = save_config(merged)
+    if "enabled" in patch:
+        from pvpn_cli.database import Database
+
+        try:
+            (db or Database()).set_setting(
+                "split_tunneling", "true" if saved.get("enabled") else "false"
+            )
+        except Exception:
+            pass
+    return saved
 
 
 def master_enabled(config: Optional[dict] = None, db=None) -> bool:

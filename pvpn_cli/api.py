@@ -1697,7 +1697,7 @@ def update_split_settings():
 
     data = request.json or {}
     try:
-        config = split_model.update_config(data)
+        config = split_model.update_config(data, db=Database())
     except split_model.SplitConfigError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     except Exception as exc:

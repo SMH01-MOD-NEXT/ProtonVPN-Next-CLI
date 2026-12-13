@@ -34,6 +34,19 @@ class SplitModelTest(unittest.TestCase):
         self.env.stop()
         self.config_dir.cleanup()
 
+    def test_update_config_enabled_switches_the_database_master(self):
+        db = FakeDatabase(enabled=True)
+        model.update_config(
+            {"enabled": True, "items": [{"type": "domain", "value": "2ip.io"}]}, db=db
+        )
+        self.assertTrue(model.master_enabled(db=db))
+        model.update_config({"enabled": False}, db=db)
+        self.assertFalse(db.enabled)
+        self.assertFalse(model.master_enabled(db=db))
+        targets = model.build_targets(db=db, resolve_domains=False)
+        self.assertEqual([], targets.domains)
+        self.assertEqual([], targets.v4)
+
     def test_guess_type_does_not_confuse_dot_com_domain_with_application(self):
         self.assertEqual(model.TYPE_DOMAIN, model.guess_type("example.com"))
         self.assertEqual(model.TYPE_APP, model.guess_type("firefox.exe"))
