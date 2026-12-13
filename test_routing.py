@@ -46,6 +46,23 @@ class LinuxEngineLaunchTest(unittest.TestCase):
                 self.assertEqual("do not overwrite", output.read())
 
 
+    def test_text_mode_is_utf8_for_the_engine(self):
+        # The engine reads connection.conf as UTF-8. On a Russian Windows the
+        # default code page is cp1251, which broke NetShield paths under
+        # C:\\Users\\<Cyrillic name>.
+        path_line = "malware = C:\\Users\\\u0410\u0434\u043c\u0438\u043d\\netshield\\malware.json\n"
+        with tempfile.TemporaryDirectory() as root:
+            target = os.path.join(root, "connection.conf")
+            with mock.patch("locale.getpreferredencoding", return_value="cp1251"):
+                with open_regular_no_follow(
+                    target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, "w"
+                ) as output:
+                    output.write(path_line)
+                with open_regular_no_follow(target, os.O_RDONLY, "r") as source:
+                    self.assertEqual(path_line, source.read())
+            with open(target, "rb") as raw:
+                self.assertEqual(path_line.encode("utf-8"), raw.read())
+
 class RootInputValidationTest(unittest.TestCase):
     def test_split_network_rejects_shell_injection(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(

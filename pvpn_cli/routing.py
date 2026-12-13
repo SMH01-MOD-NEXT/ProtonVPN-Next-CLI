@@ -46,14 +46,22 @@ def get_config_dir() -> str:
 
 
 def open_regular_no_follow(path: str, flags: int, mode: str, permissions: int = 0o600):
-    """Open one regular file without following symlinks or hard links."""
+    """Open one regular file without following symlinks or hard links.
+
+    Text mode is always UTF-8. The engine reads connection.conf and writes its
+    logs as UTF-8, while Python's default on Windows is the ANSI code page
+    (cp1251 on Russian systems), which mangled profile paths such as
+    C:\\Users\\<Cyrillic name> and made the engine skip every NetShield list.
+    """
     safe_flags = flags | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, safe_flags, permissions)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise RuntimeError(f"Unsafe file rejected: {path}")
-        return os.fdopen(fd, mode)
+        if "b" in mode:
+            return os.fdopen(fd, mode)
+        return os.fdopen(fd, mode, encoding="utf-8", errors="replace")
     except Exception:
         os.close(fd)
         raise
@@ -328,7 +336,7 @@ class RoutingManager:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(0.5)
             s.connect(("127.0.0.1", 34116))
-            with open(config_path, "r") as f:
+            with open(config_path, "r", encoding="utf-8", errors="replace") as f:
                 s.sendall(f.read().encode("utf-8"))
             s.shutdown(socket.SHUT_WR)
             if "OK" in s.recv(1024).decode():
@@ -356,7 +364,7 @@ class RoutingManager:
             client_log_path = log_path.replace("awg.log", "client.log")
             
             # Write DNS debug info BEFORE starting the engine to avoid file lock issues
-            with open(client_log_path, "w") as f:
+            with open(client_log_path, "w", encoding="utf-8") as f:
                 f.write("--- VPN Startup ---\n")
                 if dns_list:
                     f.write("\n--- DNS Debug Information ---\n")
@@ -422,7 +430,7 @@ class RoutingManager:
                         pass
                     
                     if dns_list:
-                        with open(client_log_path, "a") as f:
+                        with open(client_log_path, "a", encoding="utf-8") as f:
                             self._windows_apply_dns(awg_iface, dns_list, f)
                 elif split_route_everything:
                     # Fallback route via awg0 IP if index not found. Include
