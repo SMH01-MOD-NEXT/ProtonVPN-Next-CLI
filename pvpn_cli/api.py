@@ -664,7 +664,13 @@ def run_cli_elevated(args, sudo_password=None):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         stdout, stderr = proc.communicate(timeout=120)
-        return (stdout.decode(errors='ignore') + "\n" + stderr.decode(errors='ignore')).strip()
+        out_str = stdout.decode(errors='ignore')
+        err_str = stderr.decode(errors='ignore')
+        if proc.returncode != 0:
+            # Without this a usage error looked like a silent success and the
+            # GUI could only say that the tunnel never came up.
+            raise RuntimeError(cli_error_message(out_str, err_str, proc.returncode))
+        return (out_str + "\n" + err_str).strip()
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()

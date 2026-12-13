@@ -9,6 +9,7 @@ import sys
 
 from pvpn_cli.database import Database
 
+from pvpn_cli.cli.argv import protect_server_id_argv
 from pvpn_cli.cli.config import fix_config_permissions, get_config_dir
 from pvpn_cli.cli.commands.auth import (
     do_guest_login,
@@ -291,7 +292,9 @@ def run_cli(args_list=None):
     default_conn_parser.add_argument("strategy", choices=["best", "recent", "custom"], help="Strategy: best (lowest load), recent (last used), custom (specific server)")
     default_conn_parser.add_argument("server", nargs="?", help="Server name or ID (required only for 'custom' strategy)")
 
-    args = parser.parse_args(args_list)
+    if args_list is None:
+        args_list = sys.argv[1:]
+    args = parser.parse_args(protect_server_id_argv(args_list))
     
     if getattr(args, 'gui_mode', False):
         os.environ["PVPN_GUI_MODE"] = "1"
