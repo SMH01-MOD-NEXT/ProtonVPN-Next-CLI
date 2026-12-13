@@ -22,6 +22,9 @@ import (
 	"time"
 
 	"ThroneCore/internal/boxmain"
+	"ThroneCore/internal/xray"
+
+	"github.com/xtls/xray-core/core"
 )
 
 const (
@@ -33,37 +36,56 @@ const (
 	exitStartError = 2
 )
 
-// engine owns the running sing-box instance.
+// engine owns the running sing-box instance and, for a proxy chain with Xray
+// hops, the Xray instance behind it.
 type engine struct {
-	mu      sync.Mutex
-	box     *boxmain.Box
-	cancel  context.CancelFunc
-	content []byte
+	mu     sync.Mutex
+	box    *boxmain.Box
+	cancel context.CancelFunc
+	xray   *core.Instance
+	setup  *engineSetup
 }
 
-func (e *engine) startLocked(content []byte) error {
-	instance, cancel, err := boxmain.Create(content, nil)
+func noPrepare(*core.Instance) error { return nil }
+
+func (e *engine) startLocked(setup *engineSetup) error {
+	// Xray first: its SOCKS inbounds must listen before sing-box dials them.
+	var xrayInstance *core.Instance
+	if setup.Xray != "" {
+		instance, err := xray.StartInstance(setup.Xray, noPrepare)
+		if err != nil {
+			return fmt.Errorf("starting Xray for the proxy chain: %w", err)
+		}
+		xrayInstance = instance
+	}
+	instance, cancel, err := boxmain.Create(setup.Box, nil)
 	if err != nil {
+		if xrayInstance != nil {
+			_ = xrayInstance.Close()
+		}
 		return err
 	}
-	e.box, e.cancel, e.content = instance, cancel, content
+	e.box, e.cancel, e.xray, e.setup = instance, cancel, xrayInstance, setup
 	return nil
 }
 
 func (e *engine) stopLocked() {
-	if e.box == nil {
-		return
+	if e.box != nil {
+		e.box.CloseWithTimeout(e.cancel, closeTimeout, func(v ...any) {
+			fmt.Fprintln(os.Stderr, append([]any{"[Engine]"}, v...)...)
+		}, true)
+		e.box, e.cancel = nil, nil
 	}
-	e.box.CloseWithTimeout(e.cancel, closeTimeout, func(v ...any) {
-		fmt.Fprintln(os.Stderr, append([]any{"[Engine]"}, v...)...)
-	}, true)
-	e.box, e.cancel = nil, nil
+	if e.xray != nil {
+		_ = e.xray.Close()
+		e.xray = nil
+	}
 }
 
-func (e *engine) Start(content []byte) error {
+func (e *engine) Start(setup *engineSetup) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.startLocked(content)
+	return e.startLocked(setup)
 }
 
 func (e *engine) Stop() {
@@ -75,12 +97,12 @@ func (e *engine) Stop() {
 // Reload swaps the config. The tun device is recreated with the box, and if
 // the new config fails the previous one is brought back so the tunnel and the
 // routes that point at it keep working.
-func (e *engine) Reload(content []byte) error {
+func (e *engine) Reload(setup *engineSetup) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	previous := e.content
+	previous := e.setup
 	e.stopLocked()
-	err := e.startLocked(content)
+	err := e.startLocked(setup)
 	if err == nil {
 		return nil
 	}
@@ -137,9 +159,9 @@ func serveIPC(e *engine, opts engineOptions, quit chan<- os.Signal) {
 				quit <- syscall.SIGTERM
 				return
 			}
-			content, err := buildEngineConfig(strings.TrimSuffix(strings.TrimSpace(payload), configEnd), opts)
+			setup, err := buildEngineSetup(strings.TrimSuffix(strings.TrimSpace(payload), configEnd), opts)
 			if err == nil {
-				err = e.Reload(content)
+				err = e.Reload(setup)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "IPC config update failed: %v\n", err)
@@ -154,6 +176,9 @@ func serveIPC(e *engine, opts engineOptions, quit chan<- os.Signal) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "parse-links" {
+		os.Exit(runParseLinks(os.Stdin, os.Stdout))
+	}
 	ifaceName := flag.String("if", "awg0", "Interface name")
 	addr := flag.String("addr", "10.2.0.2/32", "Local IP address with CIDR")
 	dnsServers := flag.String("dns", "", "Comma-separated tunnel DNS servers; DNS queries that enter the tun are answered through them")
@@ -164,7 +189,7 @@ func main() {
 	boxmain.DisableColor()
 
 	opts := engineOptions{InterfaceName: *ifaceName, Address: *addr, MTU: *mtu, DNS: parseDNSList(*dnsServers)}
-	content, err := buildEngineConfig(readConfig(os.Stdin), opts)
+	setup, err := buildEngineSetup(readConfig(os.Stdin), opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to read tunnel config: %v\n", err)
 		os.Exit(exitBadConfig)
@@ -178,7 +203,7 @@ func main() {
 	}
 	log.SetOutput(os.Stderr)
 	e := &engine{}
-	if err := e.Start(content); err != nil {
+	if err := e.Start(setup); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start the tunnel: %v\n", err)
 		router.Close()
 		os.Exit(exitStartError)

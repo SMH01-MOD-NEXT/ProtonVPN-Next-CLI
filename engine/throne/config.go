@@ -64,6 +64,10 @@ type tunnelConfig struct {
 	Peers      []peerConfig
 	// NetShield lists the blocklists of the [NetShield] section.
 	NetShield []netShieldRuleSet
+	// Chain holds the [ProxyChain] hops, first hop first, as pasted.
+	Chain []string
+	// ChainOverrides maps a hop host name to the address the CLI resolved.
+	ChainOverrides map[string]string
 }
 
 // AmneziaWG keys, split by the JSON type the Throne sing-box fork expects.
@@ -114,7 +118,7 @@ func parsePrefixes(value string) ([]netip.Prefix, error) {
 func parseTunnelConfig(config string) (*tunnelConfig, error) {
 	cfg := &tunnelConfig{AWG: map[string]string{}}
 	var peer *peerConfig
-	inNetShield := false
+	inNetShield, inChain := false, false
 
 	for number, line := range strings.Split(config, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -122,16 +126,20 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Interface]") {
-			peer, inNetShield = nil, false
+			peer, inNetShield, inChain = nil, false, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Peer]") {
 			cfg.Peers = append(cfg.Peers, peerConfig{})
-			peer, inNetShield = &cfg.Peers[len(cfg.Peers)-1], false
+			peer, inNetShield, inChain = &cfg.Peers[len(cfg.Peers)-1], false, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[NetShield]") {
-			peer, inNetShield = nil, true
+			peer, inNetShield, inChain = nil, true, false
+			continue
+		}
+		if strings.EqualFold(trimmed, "[ProxyChain]") {
+			peer, inNetShield, inChain = nil, false, true
 			continue
 		}
 
@@ -144,6 +152,12 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 
 		if inNetShield {
 			cfg.addNetShieldList(key, value)
+			continue
+		}
+		if inChain {
+			if err := cfg.addChainLine(key, value); err != nil {
+				return nil, fmt.Errorf("line %d: %w", number+1, err)
+			}
 			continue
 		}
 
@@ -390,12 +404,27 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 // sing-box JSON config is passed through unchanged, which is the hook for
 // custom configs in any protocol the Throne core supports.
 func buildEngineConfig(config string, opts engineOptions) ([]byte, error) {
+	setup, err := buildEngineSetup(config, opts)
+	if err != nil {
+		return nil, err
+	}
+	return setup.Box, nil
+}
+
+// engineSetup is what the engine runs: the sing-box config and, when a
+// proxy chain hop needs it, the Xray config.
+type engineSetup struct {
+	Box  []byte
+	Xray string
+}
+
+func buildEngineSetup(config string, opts engineOptions) (*engineSetup, error) {
 	trimmed := strings.TrimSpace(config)
 	if strings.HasPrefix(trimmed, "{") {
 		if !json.Valid([]byte(trimmed)) {
 			return nil, fmt.Errorf("config looks like JSON but does not parse")
 		}
-		return []byte(trimmed), nil
+		return &engineSetup{Box: []byte(trimmed)}, nil
 	}
 	cfg, err := parseTunnelConfig(config)
 	if err != nil {
@@ -410,5 +439,41 @@ func buildEngineConfig(config string, opts engineOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(options)
+	xrayConfig, err := applyChain(options, cfg)
+	if err != nil {
+		return nil, err
+	}
+	box, err := json.Marshal(options)
+	if err != nil {
+		return nil, err
+	}
+	return &engineSetup{Box: box, Xray: xrayConfig}, nil
+}
+
+// addChainLine reads one [ProxyChain] line: Hop = <base64 of the pasted
+// proxy> or Override = host=ip[,ip].
+func (cfg *tunnelConfig) addChainLine(key, value string) error {
+	switch key {
+	case "hop":
+		source, err := decodeChainValue(value)
+		if err != nil {
+			return err
+		}
+		cfg.Chain = append(cfg.Chain, source)
+	case "override":
+		host, ips, found := strings.Cut(value, "=")
+		ip := strings.TrimSpace(strings.Split(ips, ",")[0])
+		if !found || strings.TrimSpace(host) == "" {
+			return fmt.Errorf("bad Override %q, expected host=ip", value)
+		}
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			return fmt.Errorf("bad Override address %q", ip)
+		}
+		if cfg.ChainOverrides == nil {
+			cfg.ChainOverrides = map[string]string{}
+		}
+		cfg.ChainOverrides[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))] = addr.String()
+	}
+	return nil
 }

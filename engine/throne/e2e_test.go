@@ -119,7 +119,7 @@ func startServer(t *testing.T, serverKey, clientKey wgKey, port int, params map[
 	}
 	content, _ := json.Marshal(config)
 	server := &engine{}
-	if err := server.Start(content); err != nil {
+	if err := server.Start(&engineSetup{Box: content}); err != nil {
 		t.Fatalf("server start: %v", err)
 	}
 	t.Cleanup(server.Stop)
@@ -211,7 +211,7 @@ func TestE2EAmneziaWGTunnel(t *testing.T) {
 
 	startServer(t, serverKey, clientKey, serverPort, testAWG)
 	client := &engine{}
-	if err := client.Start(clientConfig(t, serverKey, clientKey, serverPort, proxyPort, testAWG)); err != nil {
+	if err := client.Start(&engineSetup{Box: clientConfig(t, serverKey, clientKey, serverPort, proxyPort, testAWG)}); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
 	defer client.Stop()
@@ -226,7 +226,7 @@ func TestE2EAmneziaWGTunnel(t *testing.T) {
 
 	// A broken config must not take the tunnel down: Reload restores the
 	// previous one, like the IPC handler expects.
-	if err := client.Reload([]byte(`{"outbounds":[{"type":"no-such-protocol"}]}`)); err == nil {
+	if err := client.Reload(&engineSetup{Box: []byte(`{"outbounds":[{"type":"no-such-protocol"}]}`)}); err == nil {
 		t.Fatal("Reload accepted an invalid config")
 	}
 	if body, err := fetch(proxyPort, target, 15*time.Second); err != nil || body != "through-the-tunnel" {
@@ -241,7 +241,7 @@ func TestE2EPlainWireGuardTunnel(t *testing.T) {
 
 	startServer(t, serverKey, clientKey, serverPort, map[string]string{})
 	client := &engine{}
-	if err := client.Start(clientConfig(t, serverKey, clientKey, serverPort, proxyPort, map[string]string{})); err != nil {
+	if err := client.Start(&engineSetup{Box: clientConfig(t, serverKey, clientKey, serverPort, proxyPort, map[string]string{})}); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
 	defer client.Stop()
@@ -266,7 +266,7 @@ func TestE2EMismatchedAWGParamsFail(t *testing.T) {
 
 	startServer(t, serverKey, clientKey, serverPort, serverParams)
 	client := &engine{}
-	if err := client.Start(clientConfig(t, serverKey, clientKey, serverPort, proxyPort, testAWG)); err != nil {
+	if err := client.Start(&engineSetup{Box: clientConfig(t, serverKey, clientKey, serverPort, proxyPort, testAWG)}); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
 	defer client.Stop()
