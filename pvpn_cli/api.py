@@ -1680,6 +1680,50 @@ def _split_payload():
     }
 
 
+@app.route("/api/settings/proxy-chain", methods=["GET"])
+def get_proxy_chain():
+    from pvpn_cli import proxy_chain
+    return jsonify({"success": True, "proxy_chain": proxy_chain.state(Database())})
+
+
+@app.route("/api/settings/proxy-chain", methods=["POST"])
+def set_proxy_chain():
+    """Body: {hops?: [proxy text], enabled?: bool}. Takes effect on the next connect."""
+    from pvpn_cli import proxy_chain
+    data = request.get_json(silent=True) or {}
+    hops = data.get("hops")
+    enabled = data.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        return jsonify({"success": False, "error": "Expected enabled to be a boolean."}), 400
+    db = Database()
+    try:
+        proxy_chain.save(db, hops=hops, enabled=enabled)
+    except proxy_chain.ProxyChainError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    notify_status_change()
+    return jsonify({"success": True, "proxy_chain": proxy_chain.state(db)})
+
+
+@app.route("/api/settings/proxy-chain/inspect", methods=["POST"])
+def inspect_proxy_chain():
+    """Body: {text}. Parses one hop with the engine the tunnel runs."""
+    from pvpn_cli import proxy_chain
+    from pvpn_cli.cli.config import get_engine_path
+    data = request.get_json(silent=True) or {}
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return jsonify({"success": False, "error": "Expected text."}), 400
+    engine_path = get_engine_path()
+    if not os.path.exists(engine_path):
+        return jsonify({"success": False, "error": "The engine binary is missing."}), 500
+    try:
+        payload = proxy_chain.inspect_hop(proxy_chain.normalize(text), engine_path)
+    except proxy_chain.ProxyChainError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+    payload["success"] = not payload.get("error")
+    return jsonify(payload)
+
+
 @app.route("/api/settings/split", methods=["GET"])
 def get_split_settings():
     return jsonify(_split_payload())

@@ -269,6 +269,22 @@ def do_connect(server_name: str, awg_str: str, port=None):
         else:
             print("[WARNING] NetShield is on, but no filter lists are downloaded yet. Run 'netshield update'.")
 
+    # Proxy chain: the tunnel reaches the Proton server through these proxies,
+    # so the machine itself only talks to the last one.
+    from pvpn_cli import proxy_chain
+    route_ip = entry_ip
+    if proxy_chain.is_enabled(db):
+        try:
+            chain_section, route_ip, chain_hops = proxy_chain.prepare(
+                proxy_chain.load_hops(db), get_engine_path()
+            )
+        except proxy_chain.ProxyChainError as exc:
+            print(f"[ERROR] Proxy chain: {exc}")
+            sys.exit(1)
+        config += chain_section
+        names = " -> ".join(hop.get("name") or hop.get("server", "?") for hop in chain_hops)
+        print(f"-> Proxy chain: Proton -> {names} (direct to {route_ip})")
+
     # Add delimiter to config for safety
     config += "---END---\n"
     
@@ -359,7 +375,7 @@ def do_connect(server_name: str, awg_str: str, port=None):
             else:
                 baseline_successes = count_handshake_events(log_path).successes
             rm.start_vpn(
-                vpn_ip=entry_ip,
+                vpn_ip=route_ip,
                 engine_path=engine_path,
                 config_path=config_path,
                 log_path=log_path,
