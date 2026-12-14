@@ -136,6 +136,100 @@ def catalog(db) -> list:
     return result
 
 
+# --------------------------------------------------------------------------
+# Availability badges (ServerAvailabilityAggregator + AvailabilityBadges.kt)
+# --------------------------------------------------------------------------
+
+BADGE_ALL_AVAILABLE = "ALL_AVAILABLE"
+BADGE_PARTIAL = "PARTIAL"
+BADGE_ALL_BLOCKED = "ALL_BLOCKED"
+BADGE_UNKNOWN = "UNKNOWN"
+
+
+def server_badge(raw: dict, results: dict):
+    """Green when any physical server answered, red when every checked one is blocked,
+    yellow otherwise; None when nothing was checked yet."""
+    checked = blocked = 0
+    for physical in raw.get("Servers") or []:
+        result = results.get(str(physical.get("ID") or ""))
+        if result is None:
+            continue
+        checked += 1
+        status = result.get("availability")
+        if status == "AVAILABLE":
+            return BADGE_ALL_AVAILABLE
+        if status == "BLOCKED":
+            blocked += 1
+    if checked == 0:
+        return None
+    return BADGE_ALL_BLOCKED if blocked == checked else BADGE_UNKNOWN
+
+
+def group_badge(server_ids: list, server_badges: dict):
+    """Badge for a city or a country. [server_ids] are the servers a full scan would check
+    there, so green and red are shown only when every one of them was checked."""
+    if not server_ids:
+        return None
+    checked = available = blocked = 0
+    for server_id in server_ids:
+        badge = server_badges.get(server_id)
+        if badge is None:
+            continue
+        checked += 1
+        if badge == BADGE_ALL_AVAILABLE:
+            available += 1
+        elif badge == BADGE_ALL_BLOCKED:
+            blocked += 1
+    if checked == 0:
+        return None
+    if available == len(server_ids):
+        return BADGE_ALL_AVAILABLE
+    if blocked == len(server_ids):
+        return BADGE_ALL_BLOCKED
+    return BADGE_PARTIAL if available > 0 else BADGE_UNKNOWN
+
+
+def availability_badges(db) -> dict:
+    """Badges for the Countries list. Keys follow the frontend grouping: servers by table id,
+    countries by the table country code and cities by "<country>|<table city>" (the table
+    column holds the localized city name the cards are grouped by).
+    Cities and countries only count servers a full scan checks for the current plan, so
+    higher-tier or offline servers never keep a country from turning green."""
+    empty = {"countries": {}, "cities": {}, "servers": {}}
+    results = {str(r["physicalServerId"]): r for r in db.get_server_probe_results()}
+    if not results:
+        return empty
+    rows = list(_logical_servers(db))
+    server_badges = {}
+    for row, raw in rows:
+        badge = server_badge(raw, results)
+        if badge is not None:
+            server_badges[str(row.get("id") or raw["ID"])] = badge
+    if not server_badges:
+        return empty
+
+    user_tier = _user_tier(db)
+    country_groups, city_groups = {}, {}
+    for row, raw in rows:
+        if not _is_scannable(raw, user_tier):
+            continue
+        server_id = str(row.get("id") or raw["ID"])
+        code = str(row.get("country") or raw.get("ExitCountry") or "")
+        city = str(row.get("city") or raw.get("City") or "")
+        country_groups.setdefault(code, []).append(server_id)
+        city_groups.setdefault(code + "|" + city, []).append(server_id)
+
+    def build(groups):
+        badges = {}
+        for key, ids in groups.items():
+            badge = group_badge(ids, server_badges)
+            if badge is not None:
+                badges[key] = badge
+        return badges
+
+    return {"countries": build(country_groups), "cities": build(city_groups), "servers": server_badges}
+
+
 def select_targets(db, scope: dict) -> list:
     user_tier = _user_tier(db)
     scope_type = (scope or {}).get("type", "all")

@@ -8,7 +8,7 @@ import threading
 import unittest
 
 from pvpn_cli import server_probe as p
-from pvpn_cli.server_scan import BaselineGate, classify, normalize_preferences
+from pvpn_cli.server_scan import BaselineGate, availability_badges, classify, normalize_preferences
 
 
 class Responder(threading.Thread):
@@ -192,6 +192,76 @@ class ScanLogicTest(unittest.TestCase):
         prefs = normalize_preferences({"threads": 999, "timeoutMs": 1, "portMode": "x", "customPort": "80"})
         self.assertEqual((prefs["threads"], prefs["timeoutMs"], prefs["portMode"], prefs["customPort"]),
                          (256, 300, "CONNECTION", 80))
+
+
+class FakeBadgeDb:
+    """Servers table rows + probe results for availability_badges()."""
+
+    def __init__(self, servers, results, max_tier=2):
+        self.servers = servers
+        self.results = results
+        self.max_tier = max_tier
+
+    def get_all_servers(self):
+        import json
+        rows = []
+        for sid, country, city, tier, physical in self.servers:
+            raw = {"ID": sid, "ExitCountry": country, "City": city + " (en)", "Tier": tier,
+                   "Servers": [{"ID": pid, "Status": status} for pid, status in physical]}
+            rows.append({"id": sid, "country": country, "city": city, "tier": tier, "raw_json": json.dumps(raw)})
+        return rows
+
+    def get_server_probe_results(self, logical_server_id=None):
+        return [{"physicalServerId": pid, "availability": status} for pid, status in self.results.items()]
+
+    def get_setting(self, key, default=None):
+        return str(self.max_tier) if key == "max_tier" else default
+
+
+class AvailabilityBadgesTest(unittest.TestCase):
+    SERVERS = [
+        ("de1", "DE", "Берлин", 2, [("p1", 1), ("p2", 1)]),
+        ("de2", "DE", "Берлин", 2, [("p3", 1)]),
+        ("de3", "DE", "Франкфурт", 2, [("p4", 1)]),
+        ("de4", "DE", "Франкфурт", 9, [("p5", 1)]),   # higher plan: ignored for groups
+        ("de5", "DE", "Франкфурт", 2, [("p6", 0)]),   # offline: ignored for groups
+        ("nl1", "NL", "Амстердам", 2, [("p7", 1)]),
+    ]
+
+    def badges(self, results):
+        return availability_badges(FakeBadgeDb(self.SERVERS, results))
+
+    def test_empty_without_results(self):
+        self.assertEqual(self.badges({}), {"countries": {}, "cities": {}, "servers": {}})
+
+    def test_server_badges(self):
+        servers = self.badges({"p1": "BLOCKED", "p2": "AVAILABLE", "p3": "BLOCKED", "p4": "UNKNOWN"})["servers"]
+        self.assertEqual(servers, {"de1": "ALL_AVAILABLE", "de2": "ALL_BLOCKED", "de3": "UNKNOWN"})
+
+    def test_server_with_blocked_and_unknown_is_unknown(self):
+        self.assertEqual(self.badges({"p1": "BLOCKED", "p2": "UNKNOWN"})["servers"]["de1"], "UNKNOWN")
+
+    def test_groups_need_every_scannable_server(self):
+        result = self.badges({"p1": "AVAILABLE", "p3": "AVAILABLE", "p4": "AVAILABLE", "p5": "BLOCKED"})
+        self.assertEqual(result["cities"]["DE|Берлин"], "ALL_AVAILABLE")
+        self.assertEqual(result["cities"]["DE|Франкфурт"], "ALL_AVAILABLE")
+        self.assertEqual(result["countries"]["DE"], "ALL_AVAILABLE")
+        self.assertNotIn("NL", result["countries"])
+        self.assertEqual(result["servers"]["de4"], "ALL_BLOCKED")
+
+    def test_partial_scan_never_claims_a_whole_country(self):
+        result = self.badges({"p1": "AVAILABLE"})
+        self.assertEqual(result["cities"]["DE|Берлин"], "PARTIAL")
+        self.assertEqual(result["countries"]["DE"], "PARTIAL")
+        self.assertNotIn("DE|Франкфурт", result["cities"])
+        blocked = self.badges({"p1": "BLOCKED", "p2": "BLOCKED"})
+        self.assertEqual(blocked["countries"]["DE"], "UNKNOWN")
+
+    def test_all_blocked_group(self):
+        result = self.badges({"p1": "BLOCKED", "p2": "BLOCKED", "p3": "BLOCKED", "p7": "BLOCKED"})
+        self.assertEqual(result["cities"]["DE|Берлин"], "ALL_BLOCKED")
+        self.assertEqual(result["countries"]["NL"], "ALL_BLOCKED")
+        self.assertEqual(result["countries"]["DE"], "UNKNOWN")
 
 
 if __name__ == "__main__":

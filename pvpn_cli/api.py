@@ -2307,6 +2307,12 @@ def server_scan_catalog():
     return jsonify({"success": True, "servers": server_scan.catalog(Database())})
 
 
+@app.route("/api/server-scan/badges", methods=["GET"])
+def server_scan_badges():
+    from pvpn_cli import server_scan
+    return jsonify({"success": True, **server_scan.availability_badges(Database())})
+
+
 @app.route("/api/server-scan/results", methods=["GET"])
 def server_scan_results():
     server_id = request.args.get("server")
