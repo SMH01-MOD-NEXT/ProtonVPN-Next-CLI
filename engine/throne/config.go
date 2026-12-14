@@ -68,6 +68,8 @@ type tunnelConfig struct {
 	Chain []string
 	// ChainOverrides maps a hop host name to the address the CLI resolved.
 	ChainOverrides map[string]string
+	// Split holds the [SplitTunnel] domain rules.
+	Split splitConfig
 }
 
 // AmneziaWG keys, split by the JSON type the Throne sing-box fork expects.
@@ -118,7 +120,7 @@ func parsePrefixes(value string) ([]netip.Prefix, error) {
 func parseTunnelConfig(config string) (*tunnelConfig, error) {
 	cfg := &tunnelConfig{AWG: map[string]string{}}
 	var peer *peerConfig
-	inNetShield, inChain := false, false
+	inNetShield, inChain, inSplit := false, false, false
 
 	for number, line := range strings.Split(config, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -126,20 +128,24 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Interface]") {
-			peer, inNetShield, inChain = nil, false, false
+			peer, inNetShield, inChain, inSplit = nil, false, false, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[Peer]") {
 			cfg.Peers = append(cfg.Peers, peerConfig{})
-			peer, inNetShield, inChain = &cfg.Peers[len(cfg.Peers)-1], false, false
+			peer, inNetShield, inChain, inSplit = &cfg.Peers[len(cfg.Peers)-1], false, false, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[NetShield]") {
-			peer, inNetShield, inChain = nil, true, false
+			peer, inNetShield, inChain, inSplit = nil, true, false, false
 			continue
 		}
 		if strings.EqualFold(trimmed, "[ProxyChain]") {
-			peer, inNetShield, inChain = nil, false, true
+			peer, inNetShield, inChain, inSplit = nil, false, true, false
+			continue
+		}
+		if strings.EqualFold(trimmed, "[SplitTunnel]") {
+			peer, inNetShield, inChain, inSplit = nil, false, false, true
 			continue
 		}
 
@@ -156,6 +162,12 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 		}
 		if inChain {
 			if err := cfg.addChainLine(key, value); err != nil {
+				return nil, fmt.Errorf("line %d: %w", number+1, err)
+			}
+			continue
+		}
+		if inSplit {
+			if err := cfg.addSplitLine(key, value); err != nil {
 				return nil, fmt.Errorf("line %d: %w", number+1, err)
 			}
 			continue
@@ -378,8 +390,9 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 		}
 	}
 	dns["servers"] = dnsServers
+	outbounds := applySplitRouting(route, cfg.Split)
 
-	return map[string]any{
+	options := map[string]any{
 		// Debug, because the WireGuard handshake lines the CLI checks are
 		// logged at that level. logroute.go drops the rest.
 		"log": map[string]any{"level": "debug", "timestamp": true},
@@ -397,7 +410,11 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 		}},
 		"endpoints": []map[string]any{endpoint},
 		"route":     route,
-	}, nil
+	}
+	if len(outbounds) > 0 {
+		options["outbounds"] = outbounds
+	}
+	return options, nil
 }
 
 // buildEngineConfig returns the sing-box config for what the CLI sent. A full

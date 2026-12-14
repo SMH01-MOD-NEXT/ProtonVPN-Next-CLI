@@ -269,6 +269,19 @@ def do_connect(server_name: str, awg_str: str, port=None):
         else:
             print("[WARNING] NetShield is on, but no filter lists are downloaded yet. Run 'netshield update'.")
 
+    # Split tunneling domain rules (*.ru, *.рф): the engine matches the name it
+    # sniffs from each connection and routes it, like the Android client.
+    try:
+        from pvpn_cli.split import manager as split_manager
+        split_section, split_warnings = split_manager.engine_section(db)
+    except Exception as exc:
+        split_section, split_warnings = "", [f"Split tunneling domain rules are not applied: {exc}"]
+    config += split_section
+    if split_section:
+        print("-> Split tunneling: domain rules are matched by the engine")
+    for warning in split_warnings:
+        print(f"[WARNING] {warning}")
+
     # Proxy chain: the tunnel reaches the Proton server through these proxies,
     # so the machine itself only talks to the last one.
     from pvpn_cli import proxy_chain

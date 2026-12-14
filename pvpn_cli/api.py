@@ -1668,7 +1668,12 @@ def _split_payload():
         "enabled": config.get("enabled", False),
         "mode": config.get("mode"),
         "exclude_lan": config.get("exclude_lan", False),
-        "items": config.get("items", []),
+        "items": [
+            dict(item, display=split_model.display_domain(item["value"]))
+            if item.get("type") == split_model.TYPE_DOMAIN
+            else item
+            for item in config.get("items", [])
+        ],
         # Legacy shape, so an older window still renders the list correctly.
         "split_items": [
             {"type": item["type"], "value": item["value"]}

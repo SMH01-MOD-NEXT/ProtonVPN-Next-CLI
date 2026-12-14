@@ -136,7 +136,14 @@ def run(once: bool = False) -> int:
     backend = manager.get_backend(log=log)
     cache = DomainCache()
     config = model.load_config()
-    domains = [item["value"] for item in config.get("items", []) if item["type"] == "domain" and item.get("enabled", True)]
+    # Zone rules (*.ru) are enforced by the engine and cannot be resolved.
+    domains = [
+        item["value"]
+        for item in config.get("items", [])
+        if item["type"] == "domain"
+        and item.get("enabled", True)
+        and not model.is_domain_zone(item["value"])
+    ]
     base_targets = model.build_targets(config=config, resolve_domains=False)
     static_networks = list(base_targets.v4) + list(base_targets.v6)
 

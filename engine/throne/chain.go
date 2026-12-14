@@ -298,7 +298,9 @@ func applyChain(options map[string]any, cfg *tunnelConfig) (string, error) {
 	delete(endpoints[0], "amnezia_wg")
 	options["endpoints"] = append(endpoints, parts.Endpoints...)
 	if len(parts.Outbounds) > 0 {
-		options["outbounds"] = parts.Outbounds
+		// Keep the split tunneling direct outbound next to the chain's.
+		existing, _ := options["outbounds"].([]map[string]any)
+		options["outbounds"] = append(existing, parts.Outbounds...)
 	}
 	if len(parts.Inbounds) > 0 {
 		inbounds, _ := options["inbounds"].([]map[string]any)

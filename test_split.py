@@ -229,5 +229,75 @@ class ConfigOwnershipTest(unittest.TestCase):
         chown.assert_not_called()
 
 
+class SplitDomainZoneTest(unittest.TestCase):
+    """Whole-zone rules (*.ru, *.рф) ported from the Android client."""
+
+    def setUp(self):
+        self.config_dir = tempfile.TemporaryDirectory(prefix="pvpn-split-zone-")
+        self.env = mock.patch.dict(
+            os.environ, {"PVPN_CONFIG_DIR": self.config_dir.name}, clear=False
+        )
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.config_dir.cleanup()
+
+    def test_normalize_domain_accepts_zones(self):
+        self.assertEqual("*.ru", model.normalize_domain("*.ru"))
+        self.assertEqual("*.ru", model.normalize_domain(".RU"))
+        self.assertEqual("*.xn--p1ai", model.normalize_domain("*.\u0440\u0444"))
+        self.assertEqual("example.com", model.normalize_domain("https://Example.COM/path"))
+
+    def test_normalize_domain_rejects_bad_wildcards(self):
+        for value in ("*", "*.", "a.*.ru", "localhost", "1.2.3.4"):
+            with self.assertRaises(model.SplitConfigError, msg=value):
+                model.normalize_domain(value)
+
+    def test_display_domain_decodes_idna(self):
+        self.assertEqual("*.\u0440\u0444", model.display_domain("*.xn--p1ai"))
+        self.assertTrue(model.is_domain_zone("*.ru"))
+        self.assertFalse(model.is_domain_zone("example.ru"))
+
+    def test_zones_become_engine_suffixes(self):
+        db = FakeDatabase(enabled=True)
+        model.update_config(
+            {
+                "enabled": True,
+                "items": [
+                    {"type": "domain", "value": "*.ru"},
+                    {"type": "domain", "value": "*.\u0440\u0444"},
+                ],
+            },
+            db=db,
+        )
+        targets = model.build_targets(db=db, resolve_domains=False)
+        self.assertEqual(["ru", "xn--p1ai"], sorted(targets.domain_suffixes))
+        self.assertNotIn("*.ru", targets.domains)
+        self.assertTrue(model.engine_routes_domains(targets))
+        section = model.engine_section(targets, "eth0", model.FWMARK)
+        self.assertIn("[SplitTunnel]", section)
+        self.assertIn("DomainSuffix = ru", section)
+        self.assertIn("DomainSuffix = xn--p1ai", section)
+        self.assertIn("BypassInterface = eth0", section)
+        self.assertIn("BypassMark = %d" % model.FWMARK, section)
+
+    def test_engine_section_is_empty_without_domain_rules(self):
+        db = FakeDatabase(enabled=True)
+        model.update_config(
+            {"enabled": True, "items": [{"type": "ip", "value": "203.0.113.0/24"}]}, db=db
+        )
+        targets = model.build_targets(db=db, resolve_domains=False)
+        self.assertEqual("", model.engine_section(targets, "eth0"))
+
+    def test_engine_section_drops_injected_interface(self):
+        db = FakeDatabase(enabled=True)
+        model.update_config({"enabled": True, "items": [{"type": "domain", "value": "*.ru"}]}, db=db)
+        targets = model.build_targets(db=db, resolve_domains=False)
+        section = model.engine_section(targets, "eth0\nMode = include")
+        self.assertNotIn("BypassInterface", section)
+        self.assertEqual(1, section.count("Mode = "))
+
+
 if __name__ == "__main__":
     unittest.main()

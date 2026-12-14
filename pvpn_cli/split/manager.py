@@ -127,7 +127,42 @@ def routes_all_traffic(targets: Optional[Targets] = None, db=None) -> bool:
     targets = plan(db=db) if targets is None else targets
     if targets.mode != MODE_INCLUDE:
         return True
+    # Include-mode zone rules: everything enters the tunnel and the engine
+    # sends what is not selected out through the physical interface.
+    if model.engine_routes_domains(targets):
+        return True
     return targets.empty()
+
+
+def engine_section(db=None) -> tuple:
+    """[SplitTunnel] section for connection.conf and the warnings it raised.
+
+    The engine's direct outbound binds to the physical interface and, on
+    Linux, carries the split mark, so the kill switch lets it through and
+    the policy rule of app exclusions (when present) agrees with it.
+    """
+    targets = model.build_targets(db=db, resolve_domains=False, include_lan=False)
+    if not model.engine_routes_domains(targets):
+        return "", list(targets.warnings)
+    if not targets.is_exclude and targets.domains:
+        # In include mode the engine decides for every flow, so exact
+        # domains need their addresses for traffic it cannot sniff.
+        targets = model.build_targets(db=db, include_lan=False)
+    interface, mark = None, None
+    try:
+        backend = get_backend(log=lambda _message: None)
+        if is_windows():
+            interface = (backend.physical_link() or {}).get("alias")
+        else:
+            interface = backend.default_gateway(4)[1]
+            mark = model.FWMARK
+    except Exception:
+        interface = None
+    if not interface:
+        targets.warnings.append(
+            "Could not detect the physical network interface for domain zone rules."
+        )
+    return model.engine_section(targets, interface, mark), list(targets.warnings)
 
 
 # --------------------------------------------------------------------------- #

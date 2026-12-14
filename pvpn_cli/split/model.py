@@ -80,9 +80,11 @@ LAN_V4 = (
 LAN_V6 = ("fc00::/7", "fe80::/10", "ff00::/8")
 
 DOMAIN_TTL_SECONDS = 300
-DOMAIN_RE = re.compile(
-    r"^(?!-)[A-Za-z0-9-_]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-_]{1,63}(?<!-))*\.?$"
-)
+# One DNS label after IDNA encoding, as in SplitTunnelingDomainRule.kt. The
+# underscore is kept because entries saved by older builds may contain it.
+DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
+# A stored domain zone rule: "*.ru" matches ru and every name under it.
+WILDCARD_PREFIX = "*."
 
 
 class SplitConfigError(ValueError):
@@ -131,17 +133,74 @@ def normalize_network(value: str) -> str:
         raise SplitConfigError(f"Not a valid IP address or CIDR block: {value}") from exc
 
 
+def _ascii_label(label: str, original: str) -> str:
+    if label.isascii():
+        return label
+    try:
+        return label.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise SplitConfigError(f"Not a valid domain name: {original}") from exc
+
+
 def normalize_domain(value: str) -> str:
-    text = (value or "").strip().rstrip(".").lower()
-    if text.startswith("http://") or text.startswith("https://"):
+    """Port of SplitTunnelingDomainRule.normalize from the Android client.
+
+    "example.com" is an exact rule. "*.ru" (or ".ru") is a domain zone rule
+    that matches the zone and every name under it. Internationalised names
+    are stored in IDNA form, so "*.рф" becomes "*.xn--p1ai", which is what
+    DNS and the engine's domain matcher see.
+    """
+    text = (value or "").strip()
+    if text.lower().startswith(("http://", "https://")):
         text = text.split("//", 1)[1].split("/", 1)[0]
-    if not text or len(text) > 253 or not DOMAIN_RE.match(text):
+    text = text.rstrip(".").lower()
+    wildcard = text.startswith(WILDCARD_PREFIX) or text.startswith(".")
+    if wildcard:
+        text = text[len(WILDCARD_PREFIX):] if text.startswith(WILDCARD_PREFIX) else text[1:]
+    if not text or "*" in text:
         raise SplitConfigError(f"Not a valid domain name: {value}")
     try:
         ipaddress.ip_address(text)
     except ValueError:
-        return text
-    raise SplitConfigError("That is an IP address; add it as an IP item instead")
+        pass
+    else:
+        raise SplitConfigError("That is an IP address; add it as an IP item instead")
+
+    labels = text.split(".")
+    if any(not label for label in labels):
+        raise SplitConfigError(f"Not a valid domain name: {value}")
+    labels = [_ascii_label(label, value) for label in labels]
+    domain = ".".join(labels)
+    if len(domain) > 253:
+        raise SplitConfigError(f"Not a valid domain name: {value}")
+    if not wildcard and len(labels) < 2:
+        raise SplitConfigError(f"Not a valid domain name: {value}")
+    if not all(DOMAIN_LABEL_RE.match(label) for label in labels):
+        raise SplitConfigError(f"Not a valid domain name: {value}")
+    top = labels[-1]
+    if len(top) < 2 and not top.startswith("xn--"):
+        raise SplitConfigError(f"Not a valid domain name: {value}")
+    return WILDCARD_PREFIX + domain if wildcard else domain
+
+
+def is_domain_zone(value: str) -> bool:
+    """True for a stored "*.zone" rule, which cannot be resolved to IPs."""
+    return (value or "").startswith(WILDCARD_PREFIX)
+
+
+def display_domain(value: str) -> str:
+    """Stored rule in readable form, like SplitTunnelingDomainRule.toDisplay."""
+    text = value or ""
+    prefix = WILDCARD_PREFIX if is_domain_zone(text) else ""
+    labels = []
+    for label in text[len(prefix):].split("."):
+        if label.startswith("xn--"):
+            try:
+                label = label.encode("ascii").decode("idna")
+            except UnicodeError:
+                pass
+        labels.append(label)
+    return prefix + ".".join(labels)
 
 
 def normalize_app(value: str) -> str:
@@ -423,6 +482,9 @@ class Targets:
     v6: list = field(default_factory=list)
     apps: list = field(default_factory=list)
     domains: list = field(default_factory=list)
+    # Zones of the *.zone rules, without the prefix. Only the engine can
+    # enforce them, by matching the name it sniffs from TLS, HTTP or QUIC.
+    domain_suffixes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
 
     @property
@@ -434,7 +496,37 @@ class Targets:
         return bool(self.v4 or self.v6)
 
     def empty(self) -> bool:
-        return not (self.v4 or self.v6 or self.apps)
+        return not (self.v4 or self.v6 or self.apps or self.domain_suffixes)
+
+
+def engine_routes_domains(targets: Targets) -> bool:
+    """Does the engine have to match domains itself?
+
+    Mirrors AwgBoxConfigGenerator.kt. In exclude mode any domain rule is
+    matched by name, which also catches CDN addresses the resolver did not
+    return. In include mode a zone rule needs every flow inside the tunnel,
+    so the engine decides and sends everything else out directly; like on
+    Android this is only done when no application is selected.
+    """
+    if targets.is_exclude:
+        return bool(targets.domains or targets.domain_suffixes)
+    return bool(targets.domain_suffixes) and not targets.apps
+
+
+def engine_section(targets: Targets, bypass_interface=None, bypass_mark=None) -> str:
+    """[SplitTunnel] section of connection.conf, or "" when it is not needed."""
+    if not engine_routes_domains(targets):
+        return ""
+    lines = ["", "[SplitTunnel]", f"Mode = {targets.mode}"]
+    lines += [f"Domain = {name}" for name in sorted(set(targets.domains))]
+    lines += [f"DomainSuffix = {zone}" for zone in sorted(set(targets.domain_suffixes))]
+    if not targets.is_exclude:
+        lines += [f"IPCIDR = {network}" for network in list(targets.v4) + list(targets.v6)]
+    if bypass_interface and not any(ch in str(bypass_interface) for ch in "\r\n\x00="):
+        lines.append(f"BypassInterface = {bypass_interface}")
+    if bypass_mark:
+        lines.append(f"BypassMark = {int(bypass_mark)}")
+    return "\n".join(lines) + "\n"
 
 
 def resolve_domain(name: str, timeout: float = 3.0) -> tuple:
@@ -538,10 +630,20 @@ def build_targets(
             network = ipaddress.ip_network(value, strict=False)
             (targets.v4 if network.version == 4 else targets.v6).append(str(network))
         elif item["type"] == TYPE_DOMAIN:
-            domains.append(value)
+            if is_domain_zone(value):
+                zone = value[len(WILDCARD_PREFIX):]
+                if zone not in targets.domain_suffixes:
+                    targets.domain_suffixes.append(zone)
+            else:
+                domains.append(value)
         elif item["type"] == TYPE_APP:
             targets.apps.append(value)
 
+    if targets.domain_suffixes and not targets.is_exclude and targets.apps:
+        targets.warnings.append(
+            "Domain zone rules are ignored in include mode while applications "
+            "are selected."
+        )
     targets.domains = domains
     if domains and resolve_domains:
         cache = domain_cache or DomainCache()
