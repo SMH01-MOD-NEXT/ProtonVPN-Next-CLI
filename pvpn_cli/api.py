@@ -308,7 +308,7 @@ def is_russian_region():
 
 def location_tunnel_up():
     """A usable tunnel, not one that is still being brought up or torn down."""
-    if status_state.get("vpn_state") in ("CONNECTING", "DISCONNECTING"):
+    if status_state.get("vpn_state") in ("CONNECTING", "VERIFYING", "DISCONNECTING"):
         return False
     return tunnel_is_verified()
 
@@ -770,7 +770,7 @@ def traffic_tracker():
 
 def kill_switch_blocking(db, vpn_state):
     """True when the kill switch holds traffic because the tunnel is gone."""
-    if sys.platform != "linux" or vpn_state in ("CONNECTING", "DISCONNECTING"):
+    if sys.platform != "linux" or vpn_state in ("CONNECTING", "VERIFYING", "DISCONNECTING"):
         return False
     if db.get_setting("kill_switch", "false") != "true":
         return False
@@ -807,7 +807,7 @@ def get_current_status_dict():
 
         # Logic for current state
         current_state = status_state["vpn_state"]
-        if current_state not in ["CONNECTING", "DISCONNECTING"]:
+        if current_state not in ["CONNECTING", "VERIFYING", "DISCONNECTING"]:
             current_state = "CONNECTED" if vpn_active else "DISCONNECTED"
 
         # Fetch traffic stats
@@ -2010,6 +2010,10 @@ def vpn_connect():
         # The CLI already waited for the handshake; confirm it here so the GUI
         # never shows Connected for a tunnel the peer never answered.
         if handshake_verification_enabled():
+            # Android's VpnState.VERIFYING: awg0 is up and the usability check (handshake) is running.
+            with status_state["lock"]:
+                status_state["vpn_state"] = "VERIFYING"
+            notify_status_change()
             from pvpn_cli.handshake import read_settings
             _mode, handshake_timeout = read_settings()
             deadline = time.time() + handshake_timeout + 2
