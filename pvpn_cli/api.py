@@ -2250,6 +2250,105 @@ def status_watcher():
             last_active = active
             notify_status_change()
 
+# --------------------------------------------------------------------------
+# Server scan (port of the Android ServerScanScreen backend)
+# --------------------------------------------------------------------------
+
+def _refresh_scan_certificate():
+    """Registers a new WireGuard key like /api/cert/register. The stored key is
+    only replaced once the API accepted the new one."""
+    from pvpn_cli.crypto import ProtonCrypto
+    db = Database()
+    mode = "persistent" if db.get_setting("extended_cert", "false") == "true" else None
+    wg_priv, public_key = ProtonCrypto.generate_vpn_keys()
+    response = ProtonVpnApi().register_cert(public_key, mode=mode)
+    db.update_certificate(wg_priv, response.get("Certificate", public_key),
+                          response.get("ExpirationTime", 0), response.get("RefreshTime", 0))
+
+
+def _current_vpn_state():
+    with status_state["lock"]:
+        return status_state["vpn_state"]
+
+
+_server_scan_manager = None
+_server_scan_manager_lock = threading.Lock()
+
+
+def get_server_scan_manager():
+    global _server_scan_manager
+    with _server_scan_manager_lock:
+        if _server_scan_manager is None:
+            from pvpn_cli.server_scan import ServerScanManager
+            _server_scan_manager = ServerScanManager(
+                database_factory=Database,
+                vpn_state=_current_vpn_state,
+                tunnel_active=tunnel_is_active,
+                refresh_certificate=_refresh_scan_certificate,
+            )
+        return _server_scan_manager
+
+
+@app.route("/api/server-scan", methods=["GET"])
+def server_scan_status():
+    from pvpn_cli import server_scan
+    db = Database()
+    return jsonify({
+        "success": True,
+        "state": get_server_scan_manager().state(),
+        "preferences": server_scan.load_preferences(db),
+        "summary": db.get_server_probe_summary(),
+    })
+
+
+@app.route("/api/server-scan/catalog", methods=["GET"])
+def server_scan_catalog():
+    from pvpn_cli import server_scan
+    return jsonify({"success": True, "servers": server_scan.catalog(Database())})
+
+
+@app.route("/api/server-scan/results", methods=["GET"])
+def server_scan_results():
+    server_id = request.args.get("server")
+    if not server_id:
+        return jsonify({"success": False, "error": "Missing server"}), 400
+    return jsonify({"success": True, "results": Database().get_server_probe_results(server_id)})
+
+
+@app.route("/api/server-scan/results", methods=["DELETE"])
+def server_scan_clear_results():
+    if get_server_scan_manager().is_running():
+        return jsonify({"success": False, "error": "Scan is running"}), 409
+    db = Database()
+    db.clear_server_probe_results()
+    return jsonify({"success": True, "summary": db.get_server_probe_summary()})
+
+
+@app.route("/api/server-scan/preferences", methods=["POST"])
+def server_scan_preferences():
+    from pvpn_cli import server_scan
+    data = request.json or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Invalid preferences"}), 400
+    return jsonify({"success": True, "preferences": server_scan.save_preferences(Database(), data)})
+
+
+@app.route("/api/server-scan/start", methods=["POST"])
+def server_scan_start():
+    data = request.json or {}
+    manager = get_server_scan_manager()
+    if not manager.start(data.get("scope")):
+        return jsonify({"success": False, "error": "Scan is already running"}), 409
+    return jsonify({"success": True, "state": manager.state()})
+
+
+@app.route("/api/server-scan/stop", methods=["POST"])
+def server_scan_stop():
+    manager = get_server_scan_manager()
+    manager.stop()
+    return jsonify({"success": True, "state": manager.state()})
+
+
 def run_api_server(port=34115, debug=False, api_token=None):
     global global_api_token
     global_api_token = api_token

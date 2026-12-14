@@ -152,6 +152,20 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # Last censorship-scan verdict per physical server (server_scan.py).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS server_probe_results (
+                    physical_server_id TEXT PRIMARY KEY,
+                    logical_server_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    endpoint TEXT,
+                    ports TEXT,
+                    latency_ms INTEGER,
+                    checked_at INTEGER NOT NULL
+                )
+            """)
+
             # Insert default undeletable AWG configs
             defaults = [
                 ('vpn-next-default', 'vpn-next-default', 0),
@@ -547,3 +561,67 @@ class Database:
                     "yearly": yearly_chart[::-1]
                 }
             }
+
+    # ------------------------------------------------------------------
+    # Server scan results
+    # ------------------------------------------------------------------
+
+    def save_server_probe_result(self, result: Dict[str, Any]):
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO server_probe_results
+                    (physical_server_id, logical_server_id, status, detail, endpoint, ports, latency_ms, checked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                result["physicalServerId"], result["logicalServerId"], result["availability"],
+                result["detail"], result.get("endpoint"), json.dumps(result.get("ports") or []),
+                result.get("latencyMs"), int(result["checkedAt"]),
+            ))
+            conn.commit()
+
+    def get_server_probe_results(self, logical_server_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            if logical_server_id is None:
+                rows = conn.execute("SELECT * FROM server_probe_results").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM server_probe_results WHERE logical_server_id = ? ORDER BY physical_server_id",
+                    (str(logical_server_id),),
+                ).fetchall()
+        results = []
+        for row in rows:
+            try:
+                ports = json.loads(row["ports"] or "[]")
+            except ValueError:
+                ports = []
+            results.append({
+                "physicalServerId": row["physical_server_id"],
+                "logicalServerId": row["logical_server_id"],
+                "availability": row["status"],
+                "detail": row["detail"],
+                "endpoint": row["endpoint"],
+                "ports": ports,
+                "latencyMs": row["latency_ms"],
+                "checkedAt": row["checked_at"],
+            })
+        return results
+
+    def get_server_probe_summary(self) -> Dict[str, Any]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*), MAX(checked_at) FROM server_probe_results GROUP BY status"
+            ).fetchall()
+        summary = {"available": 0, "blocked": 0, "unknown": 0, "lastCheckedAt": None}
+        for status, count, last in rows:
+            key = {"AVAILABLE": "available", "BLOCKED": "blocked"}.get(status, "unknown")
+            summary[key] += count
+            if last is not None and (summary["lastCheckedAt"] is None or last > summary["lastCheckedAt"]):
+                summary["lastCheckedAt"] = last
+        summary["total"] = summary["available"] + summary["blocked"] + summary["unknown"]
+        return summary
+
+    def clear_server_probe_results(self):
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM server_probe_results")
+            conn.commit()
