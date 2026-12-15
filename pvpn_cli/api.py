@@ -9,7 +9,6 @@ import subprocess
 import time
 import traceback
 import urllib.request
-import sentry_sdk
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
@@ -20,7 +19,7 @@ from pvpn_cli import ip_lookup
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
-from pvpn_cli.sentry import init_sentry
+from pvpn_cli.sentry import init_sentry, capture_exception
 
 # Initialize Sentry
 init_sentry()
@@ -38,7 +37,7 @@ def handle_unhandled_error(e):
         return jsonify({"success": False, "error": e.description}), e.code
     # Flask skips got_request_exception once a handler is registered, so the
     # exception is forwarded to Sentry explicitly.
-    sentry_sdk.capture_exception(e)
+    capture_exception(e)
     traceback.print_exc()
     return jsonify({"success": False, "error": str(e)}), 500
 

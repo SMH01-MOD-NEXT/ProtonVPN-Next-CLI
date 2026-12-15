@@ -118,7 +118,8 @@ def init_sentry(dsn=None):
         integrations=[FlaskIntegration()] if FlaskIntegration else [],
         before_send=before_send,
         traces_sample_rate=0.1, # 10% for performance monitoring
-        release="1.0.0",
+        # The desktop app passes its own release so CLI reports match its build.
+        release=os.environ.get("PVPN_SENTRY_RELEASE") or "1.0.0",
     )
     options.update(privacy_options(_supported_options()))
 
@@ -130,3 +131,13 @@ def init_sentry(dsn=None):
         print(f"[WARNING] Crash reporting disabled: {e}", file=sys.stderr)
         return False
     return True
+
+
+def capture_exception(error):
+    """Report a handled exception; a no-op when crash reporting is unavailable."""
+    if sentry_sdk is None:
+        return None
+    try:
+        return sentry_sdk.capture_exception(error)
+    except Exception:
+        return None

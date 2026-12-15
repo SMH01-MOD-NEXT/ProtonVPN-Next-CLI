@@ -62,6 +62,34 @@ class InitSentryTest(unittest.TestCase):
             self.assertFalse(sentry.init_sentry())
         init.assert_not_called()
 
+    def test_release_comes_from_desktop_app(self):
+        os.environ["PVPN_SENTRY_RELEASE"] = "pvpn-next-desktop@1.1.0"
+        with mock.patch.object(sentry.sentry_sdk, "init") as init:
+            self.assertTrue(sentry.init_sentry())
+        self.assertEqual(init.call_args.kwargs["release"], "pvpn-next-desktop@1.1.0")
+
+    def test_release_falls_back_for_standalone_cli(self):
+        os.environ.pop("PVPN_SENTRY_RELEASE", None)
+        with mock.patch.object(sentry.sentry_sdk, "init") as init:
+            self.assertTrue(sentry.init_sentry())
+        self.assertEqual(init.call_args.kwargs["release"], "1.0.0")
+
+
+class CaptureExceptionTest(unittest.TestCase):
+    def test_missing_sdk_is_a_no_op(self):
+        with mock.patch.object(sentry, "sentry_sdk", None):
+            self.assertIsNone(sentry.capture_exception(ValueError("boom")))
+
+    def test_sdk_failure_is_swallowed(self):
+        with mock.patch.object(sentry.sentry_sdk, "capture_exception", side_effect=RuntimeError("transport")):
+            self.assertIsNone(sentry.capture_exception(ValueError("boom")))
+
+    def test_forwards_to_sdk(self):
+        error = ValueError("boom")
+        with mock.patch.object(sentry.sentry_sdk, "capture_exception", return_value="event-id") as capture:
+            self.assertEqual(sentry.capture_exception(error), "event-id")
+        capture.assert_called_once_with(error)
+
 
 if __name__ == "__main__":
     unittest.main()
