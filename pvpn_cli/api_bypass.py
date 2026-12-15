@@ -1039,6 +1039,9 @@ def urlopen(req, timeout=None, extra_handlers=(), db=None):
     if isinstance(req, str):
         req = urllib.request.Request(req)
     db = _store(db)
+    # Country spoofing must see the original Proton host, before a reverse proxy rewrites it.
+    from . import country_spoof
+    country_spoof.apply(req, db, is_proton_api_host)
     route = resolve_route(req.full_url, db)
     if route["url"] != req.full_url:
         req.full_url = route["url"]

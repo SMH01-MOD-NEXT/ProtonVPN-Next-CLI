@@ -14,6 +14,7 @@ from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
 from pvpn_cli import api_bypass
+from pvpn_cli import country_spoof
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
 from pvpn_cli.auth import ProtonAuthApi
@@ -1485,6 +1486,9 @@ ANDROID_PARITY_DEFAULTS = {
     "ai_enabled": "false",
     "ota_check_frequency": "daily",
     "error_reporting": "false",
+    # Country spoofing (CountrySpoofingScreen.kt); the code itself is validated by country_spoof.
+    country_spoof.KEY_ENABLED: "false",
+    country_spoof.KEY_NULL: "false",
 }
 
 # Closed value sets, so a malformed GUI request cannot store something the readers do not expect.
@@ -1535,6 +1539,7 @@ def get_settings():
     # Keys added for parity with the Android settings screen; defaults match SettingsManager.kt.
     for key, default in ANDROID_PARITY_DEFAULTS.items():
         settings[key] = db.get_setting(key, default)
+    settings[country_spoof.KEY_CODE] = country_spoof.normalize_code(db.get_setting(country_spoof.KEY_CODE, "")) or ""
     return jsonify({"success": True, "settings": settings})
 
 def apply_kill_switch_now(enabled):
@@ -1572,6 +1577,15 @@ def update_settings():
     ]
     from pvpn_cli.handshake import normalize_mode, normalize_timeout
     for key, value in data.items():
+        if key == country_spoof.KEY_CODE:
+            code = country_spoof.normalize_code(value)
+            if code is None:
+                return jsonify({"success": False, "error": f"Invalid value for {key}"}), 400
+            db.set_setting(key, code)
+            msg = f"-> Setting changed: {key} = {code or 'none'}"
+            print(msg, flush=True)
+            messages.append(msg)
+            continue
         if key in ANDROID_PARITY_DEFAULTS:
             stored = normalize_parity_value(key, value)
             if stored is None:
