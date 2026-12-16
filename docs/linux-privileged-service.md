@@ -74,11 +74,19 @@ Then log out and back in once.
 ## NixOS flake module
 
 The flake exports `nixosModules.default`. Add the CLI flake as an input and list
-users that may control VPN networking:
+users that may control VPN networking.
+
+The engine is built from the `third_party/Throne` git submodule, so the input
+must use `git+https` with `submodules=1`. The `gitlab:` tarball scheme cannot
+fetch submodules and fails with
+`input attribute 'submodules' not supported by scheme 'gitlab'`.
 
 ```nix
 {
-  inputs.pvpn-next.url = "gitlab:SMH01/pvpn-next-cli";
+  inputs.pvpn-next = {
+    url = "git+https://gitlab.com/SMH01/pvpn-next-cli.git?submodules=1";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs = { self, nixpkgs, pvpn-next, ... }: {
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
