@@ -1,3 +1,4 @@
+import copy
 import os
 import sys
 
@@ -72,9 +73,17 @@ def before_send(event, hint):
 
     return event
 
-# What the SDK may collect on its own. We scrub request data in before_send, so
-# keep automatic collection of user identity, cookies and bodies off.
-PRIVATE_DATA_COLLECTION = {"user_info": False, "http_bodies": []}
+# What sentry-sdk 3.x may collect on its own. Its defaults include cookies,
+# headers, query strings and every local variable of each stack frame, and local
+# variables here hold session tokens, passwords and private keys. Keep it all off.
+PRIVATE_DATA_COLLECTION = {
+    "user_info": False,
+    "http_bodies": [],
+    "cookies": {"mode": "off"},
+    "http_headers": {"request": {"mode": "off"}},
+    "url_query_params": {"mode": "off"},
+    "stack_frame_variables": False,
+}
 
 
 def _supported_options():
@@ -97,7 +106,7 @@ def privacy_options(supported):
     if "send_default_pii" in supported:
         return {"send_default_pii": False}
     if "data_collection" in supported:
-        return {"data_collection": dict(PRIVATE_DATA_COLLECTION)}
+        return {"data_collection": copy.deepcopy(PRIVATE_DATA_COLLECTION)}
     return {}
 
 

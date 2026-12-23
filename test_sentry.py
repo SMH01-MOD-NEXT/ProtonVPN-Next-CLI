@@ -17,12 +17,23 @@ class PrivacyOptionsTest(unittest.TestCase):
         supported = {"dsn": None, "data_collection": {}}
         options = sentry.privacy_options(supported)
         self.assertNotIn("send_default_pii", options)
-        self.assertEqual(options["data_collection"], {"user_info": False, "http_bodies": []})
+        self.assertEqual(options["data_collection"], sentry.PRIVATE_DATA_COLLECTION)
 
     def test_data_collection_is_a_copy(self):
         options = sentry.privacy_options({"data_collection": {}})
         options["data_collection"]["user_info"] = True
+        options["data_collection"]["cookies"]["mode"] = "denylist"
         self.assertFalse(sentry.PRIVATE_DATA_COLLECTION["user_info"])
+        self.assertEqual(sentry.PRIVATE_DATA_COLLECTION["cookies"], {"mode": "off"})
+
+    def test_automatic_collection_is_off(self):
+        collection = sentry.PRIVATE_DATA_COLLECTION
+        self.assertFalse(collection["user_info"])
+        self.assertFalse(collection["stack_frame_variables"])
+        self.assertEqual(collection["http_bodies"], [])
+        self.assertEqual(collection["cookies"], {"mode": "off"})
+        self.assertEqual(collection["http_headers"], {"request": {"mode": "off"}})
+        self.assertEqual(collection["url_query_params"], {"mode": "off"})
 
     def test_unknown_sdk_gets_no_privacy_option(self):
         self.assertEqual(sentry.privacy_options({"dsn": None}), {})
@@ -49,7 +60,7 @@ class InitSentryTest(unittest.TestCase):
             self.assertTrue(sentry.init_sentry())
         kwargs = init.call_args.kwargs
         self.assertNotIn("send_default_pii", kwargs)
-        self.assertEqual(kwargs["data_collection"], {"user_info": False, "http_bodies": []})
+        self.assertEqual(kwargs["data_collection"], sentry.PRIVATE_DATA_COLLECTION)
         self.assertIs(kwargs["before_send"], sentry.before_send)
 
     def test_missing_sdk_is_skipped(self):
