@@ -21,7 +21,7 @@ COPY scripts/fetch-windivert.sh /src/scripts/fetch-windivert.sh
 RUN sh scripts/fetch-windivert.sh /out
 
 # Stage 2: Package the Python CLI with PyInstaller using PyWine
-FROM tobix/pywine:3.11 AS pyinstaller-builder
+FROM tobix/pywine:3.14 AS pyinstaller-builder
 WORKDIR /app
 
 # Copy the entire project
@@ -32,10 +32,11 @@ COPY --from=engine-builder /src/engine/pvpn-split.exe engine/pvpn-split.exe
 COPY --from=windivert-fetcher /out/WinDivert.dll engine/WinDivert.dll
 COPY --from=windivert-fetcher /out/WinDivert64.sys engine/WinDivert64.sys
 
-# Install dependencies and build the standalone directory and standalone file
+# Install dependencies and build the standalone directory and standalone file.
+# --noupx: UPX from the pywine image breaks python314.dll ("DLL initialization failed").
 RUN wine pip install pyinstaller && \
     wine pip install -r requirements.txt && \
-    wine pyinstaller --onedir \
+    wine pyinstaller --noupx --onedir \
         --name pvpn-next-windows \
         --icon=icon.ico \
         --version-file version_info.txt \
@@ -46,7 +47,7 @@ RUN wine pip install pyinstaller && \
         --add-data "engine/WinDivert64.sys;engine" \
         --collect-submodules pvpn_cli.split \
         pvpn-next && \
-    wine pyinstaller --onefile \
+    wine pyinstaller --noupx --onefile \
         --name pvpn-next-windows-file \
         --icon=icon.ico \
         --version-file version_info.txt \
@@ -59,7 +60,7 @@ RUN wine pip install pyinstaller && \
         pvpn-next
 
 # Download Inno Setup
-RUN wine python -c "import urllib.request, ssl; ssl._create_default_https_context = ssl._create_unverified_context; urllib.request.urlretrieve('https://github.com/jrsoftware/issrc/releases/download/is-6_2_2/innosetup-6.2.2.exe', 'is.exe')"
+RUN wine python -c "import urllib.request, ssl; ssl._create_default_https_context = ssl._create_unverified_context; urllib.request.urlretrieve('https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x86.exe', 'is.exe')"
 
 # Install Xvfb to run Wine GUI installer headlessly
 USER root
@@ -72,7 +73,7 @@ RUN xvfb-run -a wine is.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 RUN wine python -c "import os; os.remove('is.exe')"
 
 # Compile Inno Setup Installer
-RUN wine "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q setup.iss
+RUN wine "C:\Program Files (x86)\Inno Setup 7\ISCC.exe" /Q setup.iss
 
 # Stage 3: Export the final binary to the host
 FROM scratch AS export-stage

@@ -42,7 +42,7 @@ sudo make install
 > [!WARNING]
 > PyInstaller **cannot** cross-compile Python executables. If you run the Windows build command on a Linux machine natively, it will generate a Linux executable containing the Windows `.exe` engine, which is not functional on Windows.
 > 
-> To generate a valid `.exe` file for the Python CLI, you **must** run the build command on a Windows machine, or use a Docker container (like `tobix/pywine:3.11`).
+> To generate a valid `.exe` file for the Python CLI, you **must** run the build command on a Windows machine, or use a Docker container (like `tobix/pywine:3.14`).
 
 ### Option 1: Native Windows
 To build the standalone Windows `.exe` on a Windows machine:
@@ -72,8 +72,8 @@ Because Woodpecker primarily utilizes Linux runners, the pipeline is configured 
 
 1. **Linux Engine**: Builds the Go engine natively using the `golang:latest` image.
 2. **Windows Engine**: Cross-compiles the Go engine for Windows using the `golang:latest` image.
-3. **Linux CLI**: Bundles the Linux release using the `python:3.11` image.
-4. **Windows CLI**: Uses the `tobix/pywine:3.11` Docker image (which includes a pre-configured Wine emulator and Windows Python) to successfully build the final `pvpn-next-windows.exe` without requiring a native Windows runner.
+3. **Linux CLI**: Bundles the Linux release using the `python:3.14` image.
+4. **Windows CLI**: Uses the `tobix/pywine:3.14` Docker image (which includes a pre-configured Wine emulator and Windows Python) to successfully build the final `pvpn-next-windows.exe` without requiring a native Windows runner.
 
 ## Linux Packaging (Nix & Arch Linux)
 
