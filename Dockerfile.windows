@@ -34,7 +34,9 @@ COPY --from=windivert-fetcher /out/WinDivert64.sys engine/WinDivert64.sys
 
 # Install dependencies and build the standalone directory and standalone file.
 # --noupx: UPX from the pywine image breaks python314.dll ("DLL initialization failed").
-RUN wine pip install pyinstaller && \
+# --upgrade: the image ships older hooks that miss sentry-sdk 3 modules, which
+# silently turns crash reporting off in the packaged build.
+RUN wine pip install --upgrade pyinstaller pyinstaller-hooks-contrib && \
     wine pip install -r requirements.txt && \
     wine pyinstaller --noupx --onedir \
         --name pvpn-next-windows \

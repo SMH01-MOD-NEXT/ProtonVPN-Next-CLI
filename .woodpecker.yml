@@ -35,7 +35,7 @@ steps:
   build-windows-cli:
     image: tobix/pywine:3.14
     commands:
-      - wine pip install pyinstaller
+      - wine pip install --upgrade pyinstaller pyinstaller-hooks-contrib
       - wine pip install -r requirements.txt
       - wine pyinstaller --noupx --noconfirm --onedir --name pvpn-next-windows --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" pvpn-next
       - wine pyinstaller --noupx --noconfirm --onefile --name pvpn-next-windows-file --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" pvpn-next
