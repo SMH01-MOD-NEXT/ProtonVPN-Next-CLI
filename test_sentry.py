@@ -12,6 +12,15 @@ class PrivacyOptionsTest(unittest.TestCase):
         supported = {"dsn": None, "send_default_pii": None}
         self.assertEqual(sentry.privacy_options(supported), {"send_default_pii": False})
 
+    def test_sdk_2_drops_locals_and_bodies(self):
+        supported = {"send_default_pii": None, "include_local_variables": True,
+                     "max_request_body_size": "medium"}
+        self.assertEqual(sentry.privacy_options(supported), {
+            "send_default_pii": False,
+            "include_local_variables": False,
+            "max_request_body_size": "never",
+        })
+
     def test_sdk_3_uses_data_collection(self):
         # sentry-sdk 3.x has no send_default_pii and rejects it with TypeError.
         supported = {"dsn": None, "data_collection": {}}

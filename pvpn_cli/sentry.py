@@ -104,7 +104,12 @@ def privacy_options(supported):
     if not supported:
         return {}
     if "send_default_pii" in supported:
-        return {"send_default_pii": False}
+        options = {"send_default_pii": False}
+        # 2.x still sends stack locals and request bodies by default (Nix
+        # builds take 2.x from nixpkgs), so switch those off as well.
+        extra = {"include_local_variables": False, "max_request_body_size": "never"}
+        options.update({k: v for k, v in extra.items() if k in supported})
+        return options
     if "data_collection" in supported:
         return {"data_collection": copy.deepcopy(PRIVATE_DATA_COLLECTION)}
     return {}
