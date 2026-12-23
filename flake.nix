@@ -40,7 +40,7 @@
             # The engine imports packages Throne itself does not, so a
             # `go mod vendor` of ThroneCore would miss them; ship whole modules.
             proxyVendor = true;
-            vendorHash = "sha256-w6voP5GOoIJUAw11KdR/TAv2e9cq0gm1uGXm3zVRsqA=";
+            vendorHash = "sha256-yxxFd0nuotwRC8AXuBjcc3X8/Q8gdd9BCpSQqX6b4PE=";
             nativeBuildInputs = [ pkgs.bash ];
             doCheck = false;
             buildPhase = ''
