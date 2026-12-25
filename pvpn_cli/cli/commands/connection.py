@@ -149,13 +149,38 @@ def do_status():
 
 
 def do_connect(server_name: str, awg_str: str, port=None):
+    state_file = os.path.join(get_config_dir(), "routing_state.json")
+    replacing = os.path.exists(state_file)
+    try:
+        _connect(server_name, awg_str, port)
+    finally:
+        # The recovery disconnect below keeps the kill switch. If the new tunnel
+        # was never set up, lift it so the machine is not left offline.
+        if replacing and not os.path.exists(state_file):
+            _release_killswitch()
+
+
+def _release_killswitch():
+    import shutil
+    from pvpn_cli.routing import RoutingManager
+
+    elevate_cmd = ""
+    if platform.system() != "Windows" and os.geteuid() != 0:
+        elevate_cmd = "doas" if shutil.which("doas") else ("sudo" if shutil.which("sudo") else "")
+    RoutingManager(elevate_cmd)._release_killswitch()
+
+
+def _connect(server_name: str, awg_str: str, port=None):
     db = Database()
     vpn = ProtonVpnApi()
     
     routing_file = os.path.join(get_config_dir(), "routing_state.json")
     if os.path.exists(routing_file):
         print(f"{Colors.WARNING}-> Detecting previous crash state. Attempting auto-recovery before connecting...{Colors.ENDC}")
-        do_disconnect(exit_on_success=False)
+        # An enabled kill switch stays up while the tunnel is replaced;
+        # start_vpn() installs the rules for the new server.
+        do_disconnect(exit_on_success=False,
+                      keep_killswitch=db.get_setting("kill_switch", "false") == "true")
     
     server_json = vpn.get_server_by_name(server_name)
     if not server_json:

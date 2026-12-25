@@ -1,9 +1,12 @@
 import contextlib
 import io
+import os
+import tempfile
 import unittest
 from unittest import mock
 
 from pvpn_cli import killswitch
+from pvpn_cli.cli.commands import connection
 from pvpn_cli.privileged_service import _validate_action_args
 from pvpn_cli.routing import RoutingManager
 
@@ -124,6 +127,31 @@ class RoutingIntegrationTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertFalse(self.rm._engage_killswitch("awg0", "185.1.2.3", False, [], True, enabled=True))
         self.assertIn("Kill switch could not be enabled", out.getvalue())
+
+
+class ReplacementKillSwitchTest(unittest.TestCase):
+    def connect_over_existing_tunnel(self, connect):
+        with tempfile.TemporaryDirectory() as directory:
+            state_file = os.path.join(directory, "routing_state.json")
+            open(state_file, "w").close()
+            with mock.patch.object(connection, "get_config_dir", return_value=directory), \
+                    mock.patch.object(connection, "_connect", side_effect=lambda *_: connect(state_file)), \
+                    mock.patch.object(connection, "_release_killswitch") as release:
+                try:
+                    connection.do_connect("NL#2", None)
+                except SystemExit:
+                    pass
+            return release
+
+    def test_released_when_the_new_tunnel_never_started(self):
+        def fail(state_file):
+            os.remove(state_file)
+            raise SystemExit(1)
+
+        self.connect_over_existing_tunnel(fail).assert_called_once_with()
+
+    def test_kept_when_the_new_tunnel_is_set_up(self):
+        self.connect_over_existing_tunnel(lambda _state_file: None).assert_not_called()
 
 
 if __name__ == "__main__":
