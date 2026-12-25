@@ -21,7 +21,9 @@ from pvpn_cli import ip_rotation
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
-from pvpn_cli.sentry import init_sentry, capture_exception
+from pvpn_cli.sentry import (
+    CONSENT_DEFAULTS, init_sentry, capture_exception, load_consent, record_count, record_outcome,
+)
 
 # Initialize Sentry
 init_sentry()
@@ -360,16 +362,19 @@ def refresh_original_location(db):
     """
     if tunnel_is_active():
         return False
+    started_at = time.monotonic()
     found = ip_lookup.fetch_location(db, is_russian_region(), should_abort=tunnel_is_active)
     # The tunnel may have come up while the request was in flight.
     if tunnel_is_active():
         return False
     if not found:
+        record_outcome("location_fetch", error="no service answered")
         with location_state["lock"]:
             shown = bool(location_state["real_ip"])
         if not shown:
             set_location(real_location="unknown")
         return False
+    record_outcome("location_fetch", started_at=started_at)
     ip, country = found
     set_location(real_ip=ip, country_code=country, real_location="ready", real_confirmed=True,
                  last_check=time.time())
@@ -899,8 +904,10 @@ def logout():
 @app.route("/api/login/guest", methods=["POST"])
 def login_guest():
     api = ProtonAuthApi()
+    started_at = time.monotonic()
     try:
         response = api.login_guest()
+        record_outcome("login", started_at=started_at)
 
         # Auto-initialize session (Register cert + Fetch servers) to match CLI behavior
         try:
@@ -928,6 +935,7 @@ def login_guest():
 
         return jsonify({"success": True, "uid": response.get('UID')})
     except Exception as e:
+        record_outcome("login", error=e)
         return jsonify({"success": False, "error": str(e)}), 400
 
 @app.route("/api/login/anonymous", methods=["POST"])
@@ -961,8 +969,10 @@ def login_user_endpoint():
     def login_worker():
         global login_state
         api = ProtonAuthApi()
+        started_at = time.monotonic()
         try:
             response = api.login_user(username, password, two_factor_callback)
+            record_outcome("login", started_at=started_at)
 
             # Auto-initialize session
             try:
@@ -987,6 +997,7 @@ def login_user_endpoint():
             login_state["status"] = "success"
             login_state["uid"] = response.get('UID')
         except Exception as e:
+            record_outcome("login", error=e)
             login_state["status"] = "error"
             login_state["error_message"] = str(e)
 
@@ -1058,6 +1069,7 @@ def fetch_servers():
             loc = "en_US"
 
     print(f"-> Fetching full server list (Locale: {loc})...", flush=True)
+    started_at = time.monotonic()
     try:
         servers = api.fetch_servers()
         if loc:
@@ -1071,10 +1083,12 @@ def fetch_servers():
             except Exception as le:
                 print(f"[WARNING] Failed to fetch localized city names: {le}", flush=True)
 
+        record_outcome("server_fetch", started_at=started_at)
         msg = f"[SUCCESS] Fetched {len(servers)} servers."
         print(msg, flush=True)
         return jsonify({"success": True, "count": len(servers), "message": msg})
     except Exception as e:
+        record_outcome("server_fetch", error=e)
         err_msg = f"[ERROR] Failed to fetch servers: {str(e)}"
         print(err_msg, flush=True)
         return jsonify({"success": False, "error": str(e), "message": err_msg}), 400
@@ -1125,10 +1139,12 @@ def register_cert():
             exp = response.get('ExpirationTime', 0)
             ref = response.get('RefreshTime', 0)
             db.update_certificate(wg_priv, cert_data, exp, ref)
+        record_outcome("cert_refresh")
         return jsonify({"success": True, "data": response})
     except ImportError as e:
         return jsonify({"success": False, "error": f"Missing dependency: {e}"}), 500
     except Exception as e:
+        record_outcome("cert_refresh", error=e)
         return jsonify({"success": False, "error": str(e)}), 400
 
 @app.route("/api/cert/info", methods=["GET"])
@@ -1487,7 +1503,8 @@ ANDROID_PARITY_DEFAULTS = {
     ip_rotation.KEY_INTERVAL: str(ip_rotation.DEFAULT_INTERVAL_MINUTES),
     "ai_enabled": "false",
     "ota_check_frequency": "daily",
-    "error_reporting": "false",
+    # Error Reporting toggles (ErrorReportingScreen.kt).
+    **{key: "true" if enabled else "false" for key, enabled in CONSENT_DEFAULTS.items()},
     # Country spoofing (CountrySpoofingScreen.kt); the code itself is validated by country_spoof.
     country_spoof.KEY_ENABLED: "false",
     country_spoof.KEY_NULL: "false",
@@ -1566,6 +1583,13 @@ def apply_kill_switch_now(enabled):
         notify_status_change()
 
 
+def reload_telemetry_consent():
+    try:
+        load_consent(Database().get_setting)
+    except Exception as exc:
+        print(f"[WARNING] Telemetry stays off, its settings are unreadable: {exc}", file=sys.stderr)
+
+
 @app.route("/api/settings", methods=["POST"])
 def update_settings():
     db = Database()
@@ -1594,6 +1618,8 @@ def update_settings():
             if stored is None:
                 return jsonify({"success": False, "error": f"Invalid value for {key}"}), 400
             db.set_setting(key, stored)
+            if key in CONSENT_DEFAULTS:
+                reload_telemetry_consent()  # Applies at once, like Android.
             msg = f"-> Setting changed: {key} = {stored}"
             print(msg, flush=True)
             messages.append(msg)
@@ -2012,6 +2038,8 @@ def vpn_connect():
             connect_args.append(f"--port={port}")
 
         connect_output = run_cli_elevated(connect_args, sudo_password=data.get("sudo_password"))
+        # Counted once the CLI ran, so a password prompt is not an attempt.
+        record_count("vpn_connection_attempt")
         if connect_output:
             output_parts.append(connect_output)
 
@@ -2047,6 +2075,7 @@ def vpn_connect():
 
         with status_state["lock"]:
             status_state["vpn_state"] = "CONNECTED"
+        record_outcome("vpn_connection", failure="failure")
         # A scheduled IP rotation reconnects with the same port and obfuscation.
         ip_rotation.save_overrides(db, db.get_setting("active_server_name", ""), connect_args[2:])
         notify_status_change()
@@ -2081,6 +2110,7 @@ def vpn_connect():
         notify_status_change()
         return jsonify({"success": False, "requires_password": True, "incorrect_password": getattr(sudo_exc, "incorrect", False), "vpn_state": final_state}), 401
     except Exception as exc:
+        record_outcome("vpn_connection", error=exc, failure="failure")
         final_state = "CONNECTED" if tunnel_is_active() else "DISCONNECTED"
         with status_state["lock"]:
             status_state["vpn_state"] = final_state
@@ -2282,10 +2312,13 @@ def rotate_ip():
             # Elevation is checked before anything is torn down, so a refusal
             # leaves the current tunnel untouched.
             run_cli_elevated(["connect", candidate["id"], *options])
+            record_count("vpn_connection_attempt")
+            record_outcome("vpn_connection", failure="failure")
             ip_rotation.save_overrides(db, candidate["name"], options)
         except SudoRequiredError:
             print("[WARNING] IP rotation needs the privileged service or passwordless sudo; skipping", flush=True)
         except Exception as exc:
+            record_outcome("vpn_connection", error=exc, failure="failure")
             print(f"[WARNING] IP rotation failed: {exc}", flush=True)
     finally:
         with status_state["lock"]:
@@ -2456,6 +2489,7 @@ def server_scan_stop():
 def run_api_server(port=34115, debug=False, api_token=None):
     global global_api_token
     global_api_token = api_token
+    reload_telemetry_consent()
     import logging
     log = logging.getLogger('werkzeug')
     if debug:
