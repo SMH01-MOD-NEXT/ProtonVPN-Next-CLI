@@ -17,6 +17,7 @@ from pvpn_cli import api_bypass
 from pvpn_cli import country_spoof
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
+from pvpn_cli import ip_rotation
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
@@ -1483,6 +1484,7 @@ ANDROID_PARITY_DEFAULTS = {
     "netshield_level": netshield.DEFAULT_LEVEL,
     "ip_rotation_enabled": "false",
     "ip_rotation_keep_country": "true",
+    ip_rotation.KEY_INTERVAL: str(ip_rotation.DEFAULT_INTERVAL_MINUTES),
     "ai_enabled": "false",
     "ota_check_frequency": "daily",
     "error_reporting": "false",
@@ -1495,6 +1497,7 @@ ANDROID_PARITY_DEFAULTS = {
 ANDROID_PARITY_CHOICES = {
     "server_load_display_mode": {"all", "line", "percent", "hidden"},
     "netshield_level": set(netshield.LEVELS),
+    ip_rotation.KEY_INTERVAL: set(ip_rotation.INTERVAL_CHOICES),
     "ota_check_frequency": {"hourly", "daily", "weekly", "monthly", "disabled"},
 }
 
@@ -2044,6 +2047,8 @@ def vpn_connect():
 
         with status_state["lock"]:
             status_state["vpn_state"] = "CONNECTED"
+        # A scheduled IP rotation reconnects with the same port and obfuscation.
+        ip_rotation.save_overrides(db, db.get_setting("active_server_name", ""), connect_args[2:])
         notify_status_change()
 
         if profile_resolution and profile_resolution.get("auto_open_url"):
@@ -2246,6 +2251,81 @@ def handshake_watcher():
             print(f"[WARNING] Handshake watcher error: {exc}", flush=True)
 
 
+def rotate_ip():
+    """Move the running tunnel to another server (Android's rotateIp())."""
+    db = Database()
+    current = db.get_setting("active_server_name", "")
+    candidate = ip_rotation.select_server(
+        db.get_all_servers(),
+        current,
+        ProtonVpnApi().get_max_tier(),
+        db.get_setting(ip_rotation.KEY_KEEP_COUNTRY, "true") == "true",
+    )
+    if candidate is None:
+        print("[WARNING] IP rotation skipped: no eligible alternative server", flush=True)
+        return
+    if not connection_operation_lock.acquire(blocking=False):
+        return
+    try:
+        if not tunnel_is_active():
+            return
+        options = ip_rotation.load_overrides(db, current)
+        print(f"-> Rotating IP from {current} to {candidate['name']}", flush=True)
+        connect_cancel.clear()
+        with status_state["lock"]:
+            status_state["vpn_state"] = "CONNECTING"
+            status_state["connecting_server"] = candidate["id"]
+        with handshake_state["lock"]:
+            handshake_state["verified"] = False
+        notify_status_change()
+        try:
+            # Elevation is checked before anything is torn down, so a refusal
+            # leaves the current tunnel untouched.
+            run_cli_elevated(["connect", candidate["id"], *options])
+            ip_rotation.save_overrides(db, candidate["name"], options)
+        except SudoRequiredError:
+            print("[WARNING] IP rotation needs the privileged service or passwordless sudo; skipping", flush=True)
+        except Exception as exc:
+            print(f"[WARNING] IP rotation failed: {exc}", flush=True)
+    finally:
+        with status_state["lock"]:
+            if connect_cancel.is_set():
+                status_state["vpn_state"] = "DISCONNECTING"
+            else:
+                status_state["vpn_state"] = "CONNECTED" if tunnel_is_verified() else "DISCONNECTED"
+            status_state["connecting_server"] = ""
+        connection_operation_lock.release()
+        notify_status_change()
+
+
+def rotation_tunnel_id(db):
+    """Identity of the connected tunnel, or None while there is nothing to rotate."""
+    if db.get_setting(ip_rotation.KEY_ENABLED, "false") != "true":
+        return None
+    if connection_operation_lock.locked() or not tunnel_is_verified():
+        return None
+    from pvpn_cli.routing import get_config_dir
+    try:
+        started = os.path.getmtime(os.path.join(get_config_dir(), "routing_state.json"))
+    except OSError:
+        return None
+    return db.get_setting("active_server_name", ""), started
+
+
+def ip_rotation_watcher():
+    """Rotate the public IP on the schedule chosen in the IP rotation settings."""
+    timer = ip_rotation.RotationTimer()
+    while True:
+        time.sleep(1)
+        try:
+            db = Database()
+            interval = ip_rotation.normalize_interval(db.get_setting(ip_rotation.KEY_INTERVAL, ""))
+            if timer.due(time.monotonic(), interval, rotation_tunnel_id(db)):
+                rotate_ip()
+        except Exception as exc:
+            print(f"[WARNING] IP rotation watcher error: {exc}", flush=True)
+
+
 def status_watcher():
     """Publish real tunnel changes without racing an active operation."""
     last_active = tunnel_is_verified()
@@ -2406,6 +2486,10 @@ def run_api_server(port=34115, debug=False, api_token=None):
     # Start handshake verification watcher
     verifier = threading.Thread(target=handshake_watcher, daemon=True)
     verifier.start()
+
+    # Start scheduled IP rotation
+    rotator = threading.Thread(target=ip_rotation_watcher, daemon=True)
+    rotator.start()
 
     # Start traffic tracker
     tracker = threading.Thread(target=traffic_tracker, daemon=True)
