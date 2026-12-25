@@ -46,7 +46,7 @@ class ProfileService:
     def delete_profile(self, profile_id: str) -> bool:
         return self.db.delete_profile(profile_id)
 
-    def validate(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def validate(self, data: Dict[str, Any], check_server: bool = True) -> Dict[str, Any]:
         name = str(data.get("name") or "").strip()
         if not name:
             raise ProfileValidationError("Profile name is required")
@@ -106,7 +106,8 @@ class ProfileService:
         }
 
         # Validate the target against the current cache when servers are available.
-        if self.db.get_server_count() and not self.resolve_server(profile):
+        # A restored backup keeps targets this account or cache cannot see yet.
+        if check_server and self.db.get_server_count() and not self.resolve_server(profile):
             raise ProfileValidationError("No available server matches this profile")
         return profile
 

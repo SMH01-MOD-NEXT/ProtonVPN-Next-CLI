@@ -408,6 +408,36 @@ class Database:
             conn.commit()
             return cursor.rowcount > 0
 
+    def replace_profiles(self, profiles: List[Dict[str, Any]]):
+        """Swap the whole profile list in one transaction (backup restore)."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM profiles")
+            conn.executemany("""
+                INSERT INTO profiles (
+                    id, name, target_type, country, city, server_id, protocol,
+                    port, obfuscation_enabled, awg_config, auto_open_url,
+                    created_at, updated_at
+                ) VALUES (
+                    :id, :name, :target_type, :country, :city, :server_id, :protocol,
+                    :port, :obfuscation_enabled, :awg_config, :auto_open_url,
+                    :created_at, :updated_at
+                )
+            """, profiles)
+
+    def replace_recent_connections(self, recents: List[Dict[str, Any]]):
+        """Swap the connection history in one transaction (backup restore)."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM recent_connections")
+            conn.executemany("""
+                INSERT INTO recent_connections (id, last_connected, name, country, city)
+                VALUES (
+                    :id, :last_connected,
+                    COALESCE(:name, (SELECT name FROM servers WHERE id = :id)),
+                    COALESCE(:country, (SELECT country FROM servers WHERE id = :id)),
+                    COALESCE(:city, (SELECT city FROM servers WHERE id = :id))
+                )
+            """, recents)
+
     def add_recent_connection(self, server_id: str):
         with self._get_connection() as conn:
             cursor = conn.cursor()

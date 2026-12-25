@@ -13,7 +13,12 @@ from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
+from pvpn_cli.engine_settings import (
+    GUI_DNS_PROFILE, PREDEFINED_DNS, current_custom_dns, current_obfuscation,
+    load_custom_dns_profiles, sync_dns_to_engine, sync_obfuscation_to_engine,
+)
 from pvpn_cli import api_bypass
+from pvpn_cli import backup
 from pvpn_cli import country_spoof
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
@@ -1283,84 +1288,6 @@ def select_bypass_event():
     print(f"-> Event bypass selected: {db.get_setting(api_bypass.KEY_EVENT_NAME, '')}", flush=True)
     return bypass_state_response(db)
 
-PREDEFINED_DNS = {
-    "cloudflare": "1.1.1.1, 1.0.0.1",
-    "adguard": "94.140.14.14, 94.140.15.15",
-    "google": "8.8.8.8, 8.8.4.4",
-    "proton": "10.2.0.1",
-}
-
-# Profile holding the server list typed into the GUI DNS screen.
-GUI_DNS_PROFILE = "gui-custom"
-
-
-def load_custom_dns_profiles(db):
-    try:
-        profiles = json.loads(db.get_setting("custom_dns_profiles", "{}"))
-    except (TypeError, ValueError):
-        return {}
-    return profiles if isinstance(profiles, dict) else {}
-
-
-def sync_obfuscation_to_engine(db):
-    """The GUI stores a flag plus a config name, but `connect` reads
-    active_awg_mode/active_awg_config_id. Without this bridge the toggle is
-    written to the database and then ignored by every connection."""
-    if db.get_setting("obfuscation_enabled", "false") != "true":
-        db.set_setting("active_awg_mode", "none")
-        return "-> Obfuscation disabled"
-    name = db.get_setting("obfuscation_config", "vpn-next-default")
-    cfg = db.get_awg_config(name)
-    if not cfg:
-        db.set_setting("active_awg_mode", "none")
-        return f"-> AWG config '{name}' not found, so obfuscation stays disabled"
-    db.set_setting("active_awg_mode", "config")
-    db.set_setting("active_awg_config_id", str(cfg["id"]))
-    return f"-> Obfuscation enabled with AWG config: {cfg['name']}"
-
-
-def sync_dns_to_engine(db):
-    """`connect` resolves DNS through active_dns_profile/custom_dns_profiles,
-    so the raw string from the GUI has to be mapped onto a profile."""
-    raw = (db.get_setting("custom_dns", "") or "").strip()
-    if not raw:
-        db.set_setting("active_dns_profile", "proton")
-        return "-> DNS profile set to: proton (10.2.0.1)"
-    servers = ", ".join(p.strip() for p in raw.replace(";", ",").split(",") if p.strip())
-    for name, known in PREDEFINED_DNS.items():
-        if known.lower() == servers.lower():
-            db.set_setting("active_dns_profile", name)
-            return f"-> DNS profile set to: {name}"
-    profiles = load_custom_dns_profiles(db)
-    profiles[GUI_DNS_PROFILE] = servers
-    db.set_setting("custom_dns_profiles", json.dumps(profiles))
-    db.set_setting("active_dns_profile", GUI_DNS_PROFILE)
-    return f"-> DNS profile set to: {GUI_DNS_PROFILE} ({servers})"
-
-
-def current_obfuscation(db):
-    """Report what `connect` would really use so the GUI cannot show a toggle
-    that contradicts the database, for example after a CLI command."""
-    mode = db.get_setting("active_awg_mode", "none")
-    name = db.get_setting("obfuscation_config", "vpn-next-default")
-    if mode == "config":
-        cfg_id = db.get_setting("active_awg_config_id")
-        cfg = db.get_awg_config(cfg_id) if cfg_id else None
-        return ("true", cfg["name"]) if cfg else ("false", name)
-    if mode == "custom":
-        return "true", name
-    return "false", name
-
-
-def current_custom_dns(db):
-    active = db.get_setting("active_dns_profile", "cloudflare")
-    if active == "proton":
-        return ""
-    if active in PREDEFINED_DNS:
-        return PREDEFINED_DNS[active]
-    return load_custom_dns_profiles(db).get(active, "")
-
-
 # Settings that exist on Android and are now backed by the Throne core. Values are stored as
 # strings like the rest of the settings table; defaults mirror SettingsManager.kt.
 # Block counts come from the engine over IPC; the GUI polls status often, so cache them briefly.
@@ -1872,6 +1799,52 @@ def validate_split_item():
     except split_model.SplitConfigError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return jsonify({"success": True, "type": item_type, "value": normalized})
+
+@app.route("/api/settings/backup/export", methods=["POST"])
+def export_settings_backup():
+    """Body: {categories: [name]}. Returns the backup file as text."""
+    data = request.get_json(silent=True)
+    categories = data.get("categories") if isinstance(data, dict) else None
+    try:
+        content = backup.export_backup(Database(), categories)
+    except backup.BackupError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    return jsonify({"success": True, "content": content})
+
+
+@app.route("/api/settings/backup/import", methods=["POST"])
+def import_settings_backup():
+    """Body: {content, categories, imported_config_name?}."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    db = Database()
+    kill_switch_before = db.get_setting("kill_switch", "false")
+    try:
+        report = backup.import_backup(
+            db, data.get("content"), data.get("categories"), data.get("imported_config_name"))
+    except backup.BackupError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
+    # Push the restored values to whatever is already running, like update_settings does.
+    messages = []
+    applied = report["applied"]
+    if backup.SENTRY in applied:
+        reload_telemetry_consent()
+    if (backup.API_BYPASS in applied and api_bypass.is_enabled(db)
+            and api_bypass.get_strategy(db) == api_bypass.STRATEGY_EVENT
+            and not api_bypass.cached_events(db)):
+        api_bypass.refresh_event_bypass_async()
+    if backup.SPLIT in applied:
+        _reapply_split_live(messages)
+    kill_switch = db.get_setting("kill_switch", "false")
+    if kill_switch != kill_switch_before and sys.platform == "linux":
+        warning = apply_kill_switch_now(kill_switch == "true")
+        if warning:
+            messages.append(warning)
+    notify_status_change()
+    print(f"-> Settings restored from a backup: {', '.join(applied) or 'nothing'}", flush=True)
+    return jsonify({"success": True, "messages": messages, **report})
+
 
 @app.route("/api/awg", methods=["GET"])
 def get_awg_configs():
