@@ -1281,8 +1281,8 @@ def update_netshield_sources():
     except netshield.NetShieldError as exc:
         return netshield_error(str(exc))
     netshield.save_sources(db, config)
-    if netshield.is_enabled(db):
-        start_netshield_update()
+    # As on Android, a new source is downloaded right away, even while NetShield is off.
+    start_netshield_update()
     return netshield_response(db)
 
 

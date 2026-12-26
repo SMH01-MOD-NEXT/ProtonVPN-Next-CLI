@@ -353,6 +353,8 @@ class ApiTest(unittest.TestCase):
         response = self.client.post("/api/netshield/sources", json={"category": "ADS", "preset_id": "adguard-dns"})
         self.assertEqual(200, response.status_code)
         self.assertEqual({"ADS": "adguard-dns"}, json.loads(self.db.get_setting(ns.KEY_SOURCES))["presets"])
+        self.assertFalse(ns.is_enabled(self.db))
+        self.start_update.assert_called_once()
 
         response = self.client.post("/api/netshield/sources", json={"category": "malware", "url": URLHAUS})
         self.assertEqual(400, response.status_code)
