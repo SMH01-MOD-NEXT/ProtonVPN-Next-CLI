@@ -19,6 +19,7 @@ from pvpn_cli.engine_settings import (
     is_denied_resolver, load_custom_dns_profiles, sync_dns_to_engine, sync_obfuscation_to_engine,
 )
 from pvpn_cli import api_bypass
+from pvpn_cli.ai import routes as ai_routes
 from pvpn_cli import backup
 from pvpn_cli import country_spoof
 from pvpn_cli import netshield
@@ -63,6 +64,8 @@ def check_api_token():
         if query_token == global_api_token:
             return
         return jsonify({"success": False, "error": "Unauthorized"}), 401
+
+app.register_blueprint(ai_routes.create_blueprint(lambda: bool(global_api_token)))
 
 # Global location state
 location_state = {

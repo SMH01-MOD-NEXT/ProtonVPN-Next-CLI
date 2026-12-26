@@ -243,7 +243,7 @@ def _import_api_bypass(db, settings, report):
 
 # ------------------------------------------------------------ obfuscation
 
-def _awg_value(key, value):
+def awg_value(key, value):
     """One AmneziaWG parameter, or None when it must not reach the engine config."""
     if key in AWG_INT_KEYS:
         text = str(value).strip()
@@ -287,25 +287,25 @@ def _overlay(params, source, prefix=""):
         # An empty number means the default; an empty signature packet is a value.
         if source[name] == "" and key not in AWG_SIGNATURE_KEYS:
             continue
-        value = _awg_value(key, source[name])
+        value = awg_value(key, source[name])
         if value is None:
             return name
         params[key] = value
     return None
 
 
-def _stored_params(text):
+def stored_params(text):
     params = _engine_params()
     for key, value in parse_awg_string(text or "").items():
         name = key.lower()
         if name in params:
-            checked = _awg_value(name, value)
+            checked = awg_value(name, value)
             if checked is not None:
                 params[name] = checked
     return params
 
 
-def _serialize_params(params):
+def serialize_params(params):
     return ", ".join(f"{key.upper()}={params[key]}" for key in AWG_KEYS if params[key] != "")
 
 
@@ -326,7 +326,7 @@ def _selected_config(db, configs):
 def _android_obfuscation_profile(config):
     level = config.get("junk_level")
     profile = {"id": _obfuscation_id(config["name"]), "name": config["name"], "isReadOnly": False}
-    profile.update(_stored_params(config["params"]))
+    profile.update(stored_params(config["params"]))
     profile.update(dict.fromkeys(ANDROID_ONLY_PROFILE_FIELDS, ""))
     profile["junkLevel"] = level if level in (0, 1, 2, 3) else 3
     return profile
@@ -347,9 +347,9 @@ def _export_obfuscation(db, settings):
 
     current = configs.get(selected)
     if db.get_setting("active_awg_mode") == "custom":
-        params = _stored_params(db.get_setting("active_awg_custom_params", ""))
+        params = stored_params(db.get_setting("active_awg_custom_params", ""))
     else:
-        params = _stored_params(current["params"]) if current else _standard_params()
+        params = stored_params(current["params"]) if current else _standard_params()
     for key in AWG_KEYS:
         settings[f"awg_{key}"] = str(params[key])
     level = current.get("junk_level") if current else 0
@@ -410,12 +410,12 @@ def _restore_obfuscation_configs(db, profiles):
     for profile in profiles:
         name = profile["name"]
         builtin = existing.get(name) if name in BUILTIN_CONFIGS else None
-        if builtin and _stored_params(builtin["params"]) == profile["params"]:
+        if builtin and stored_params(builtin["params"]) == profile["params"]:
             names[profile["id"]] = name
             continue
         name = _free_name(name, taken)  # Built-in configs are never overwritten.
         taken.add(name)
-        db.add_awg_config(name, _serialize_params(profile["params"]), profile["junk_level"])
+        db.add_awg_config(name, serialize_params(profile["params"]), profile["junk_level"])
         names[profile["id"]] = name
     return names, set(existing) - taken
 
@@ -450,7 +450,7 @@ def _select_obfuscation(db, settings, names, replaced, imported_name, report):
         return  # A partly restored parameter set would not connect.
 
     for name in hints + [name for name in configs if name not in replaced]:
-        if _stored_params(configs[name]["params"]) == live:
+        if stored_params(configs[name]["params"]) == live:
             report.store(db, OBFUSCATION, "obfuscation_config", name)
             return
     # On Android the live values are the selected profile's. A desktop file only
@@ -461,7 +461,7 @@ def _select_obfuscation(db, settings, names, replaced, imported_name, report):
     if target is None:
         target = _free_name(imported_name, (set(configs) - replaced) | set(BUILTIN_CONFIGS))
     level = settings.get("awg_junk_level", "0")
-    db.add_awg_config(target, _serialize_params(live), int(level) if level in ("0", "1", "2", "3") else 3)
+    db.add_awg_config(target, serialize_params(live), int(level) if level in ("0", "1", "2", "3") else 3)
     report.store(db, OBFUSCATION, "obfuscation_config", target)
 
 

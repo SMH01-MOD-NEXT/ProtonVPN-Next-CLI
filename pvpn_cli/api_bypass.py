@@ -981,6 +981,21 @@ def _proxy_handlers(proxy: Dict[str, Any]) -> list:
     return [urllib.request.ProxyHandler({}), _SocksHTTPSHandler(proxy), _SocksHTTPHandler(proxy)]
 
 
+def custom_proxy_handlers(db=None) -> list:
+    """urllib handlers for the configured custom proxy, or none.
+
+    For requests to other services (the AI providers): like Android, they use the proxy when it
+    is the chosen strategy, whether or not the bypass for the Proton API is switched on.
+    """
+    db = _store(db)
+    if get_strategy(db) != STRATEGY_CUSTOM_PROXY:
+        return []
+    proxy = get_proxy_settings(db)
+    if not proxy["host"] or not 1 <= proxy["port"] <= 65535:
+        return []
+    return _proxy_handlers(proxy)
+
+
 # ------------------------------------------------------------------ routing
 
 def resolve_route(url: str, db=None, now: Optional[float] = None) -> Dict[str, Any]:
