@@ -9,6 +9,7 @@ License:        GPL-3.0-or-later
 URL:            https://github.com/smh01/PVPN-Next-CLI
 Source0:        %{name}-%{version}.tar.gz
 
+BuildRequires:  gcc
 BuildRequires:  golang
 BuildRequires:  make
 BuildRequires:  systemd-rpm-macros

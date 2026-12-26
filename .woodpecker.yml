@@ -19,26 +19,29 @@ steps:
     image: golang:latest
     commands:
       - GOOS=linux GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine
+      - bash scripts/byedpi.sh build engine/ciadpi
 
   build-windows-engine:
     image: golang:latest
     commands:
       - GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
+      - apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - bash scripts/byedpi.sh build engine/ciadpi.exe
 
   build-linux-cli:
     image: python:3.14
     commands:
       - pip install pyinstaller
       - pip install -r requirements.txt
-      - pyinstaller --onefile --name pvpn-next-linux --add-data "engine/pvpn-engine:engine" pvpn-next
+      - pyinstaller --onefile --name pvpn-next-linux --add-data "engine/pvpn-engine:engine" --add-data "engine/ciadpi:engine" --add-data "engine/ciadpi.LICENSE:engine" pvpn-next
 
   build-windows-cli:
     image: tobix/pywine:3.14
     commands:
       - wine pip install --upgrade pyinstaller pyinstaller-hooks-contrib
       - wine pip install -r requirements.txt
-      - wine pyinstaller --noupx --noconfirm --onedir --name pvpn-next-windows --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" pvpn-next
-      - wine pyinstaller --noupx --noconfirm --onefile --name pvpn-next-windows-file --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" pvpn-next
+      - wine pyinstaller --noupx --noconfirm --onedir --name pvpn-next-windows --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" --add-data "engine/ciadpi.exe;engine" --add-data "engine/ciadpi.LICENSE;engine" pvpn-next
+      - wine pyinstaller --noupx --noconfirm --onefile --name pvpn-next-windows-file --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe;engine" --add-data "engine/wintun.dll;engine" --add-data "engine/ciadpi.exe;engine" --add-data "engine/ciadpi.LICENSE;engine" pvpn-next
       - apt-get update && apt-get install -y --no-install-recommends xvfb ca-certificates curl && rm -rf /var/lib/apt/lists/*
       - curl --fail --location --retry 3 --output is.exe https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x86.exe
       - xvfb-run -a wine is.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART

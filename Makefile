@@ -14,12 +14,16 @@ DESTDIR ?=
 LIBDIR ?= $(PREFIX)/lib/pvpn-next
 BINDIR ?= $(PREFIX)/bin
 
-.PHONY: all build engine-test install clean windivert build-split-windows
+.PHONY: all build byedpi engine-test install clean windivert build-split-windows
 
 all: build
 
-build:
+build: byedpi
 	GOOS=linux bash scripts/engine-go.sh build engine/pvpn-engine
+
+# ciadpi, the local proxy of the ByeDPI API bypass. Needs a C compiler.
+byedpi:
+	bash scripts/byedpi.sh build engine/ciadpi
 
 # Unit tests plus local AmneziaWG/WireGuard tunnel tests of the Throne engine.
 engine-test:
@@ -40,20 +44,22 @@ build-windows-docker:
 
 build-windows:
 	GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
+	bash scripts/byedpi.sh build engine/ciadpi.exe
 	$(MAKE) build-split-windows
 	python3 -m venv .venv
 	./.venv/bin/python -m ensurepip --upgrade
 	./.venv/bin/python -m pip install pyinstaller
 	./.venv/bin/python -m pip install -r requirements.txt
-	./.venv/bin/python -m PyInstaller --noconfirm --onedir --name pvpn-next --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe:engine" --add-data "engine/wintun.dll:engine" --add-data "engine/pvpn-split.exe:engine" --add-data "engine/WinDivert.dll:engine" --add-data "engine/WinDivert64.sys:engine" --collect-submodules pvpn_cli.split pvpn-next
+	./.venv/bin/python -m PyInstaller --noconfirm --onedir --name pvpn-next --icon=icon.ico --version-file version_info.txt --add-data "engine/pvpn-engine.exe:engine" --add-data "engine/wintun.dll:engine" --add-data "engine/pvpn-split.exe:engine" --add-data "engine/WinDivert.dll:engine" --add-data "engine/WinDivert64.sys:engine" --add-data "engine/ciadpi.exe:engine" --add-data "engine/ciadpi.LICENSE:engine" --collect-submodules pvpn_cli.split pvpn-next
 
 build-linux-bin:
 	GOOS=linux bash scripts/engine-go.sh build engine/pvpn-engine
+	bash scripts/byedpi.sh build engine/ciadpi
 	python3 -m venv .venv
 	./.venv/bin/python -m ensurepip --upgrade
 	./.venv/bin/python -m pip install pyinstaller
 	./.venv/bin/python -m pip install -r requirements.txt
-	./.venv/bin/python -m PyInstaller --noconfirm --onefile --name pvpn-next-linux --add-data "engine/pvpn-engine:engine" --collect-submodules pvpn_cli.split pvpn-next
+	./.venv/bin/python -m PyInstaller --noconfirm --onefile --name pvpn-next-linux --add-data "engine/pvpn-engine:engine" --add-data "engine/ciadpi:engine" --add-data "engine/ciadpi.LICENSE:engine" --collect-submodules pvpn_cli.split pvpn-next
 
 install: build
 	# Create directories
@@ -70,6 +76,10 @@ install: build
 	# Install compiled Go engine
 	install -m 755 engine/pvpn-engine $(DESTDIR)$(LIBDIR)/engine/pvpn-engine
 
+	# ByeDPI and its license
+	install -m 755 engine/ciadpi $(DESTDIR)$(LIBDIR)/engine/ciadpi
+	install -m 644 engine/ciadpi.LICENSE $(DESTDIR)$(LIBDIR)/engine/ciadpi.LICENSE
+
 	# Create a symlink in the binary directory
 	ln -sf $(LIBDIR)/pvpn-next $(DESTDIR)$(BINDIR)/pvpn-next
 
@@ -80,4 +90,4 @@ install: build
 	chmod 644 $(DESTDIR)$(PREFIX)/lib/systemd/system/pvpn-next-privileged.service
 
 clean:
-	rm -f engine/pvpn-engine engine/pvpn-engine.exe engine/pvpn-split.exe
+	rm -f engine/pvpn-engine engine/pvpn-engine.exe engine/pvpn-split.exe engine/ciadpi engine/ciadpi.exe engine/ciadpi.LICENSE

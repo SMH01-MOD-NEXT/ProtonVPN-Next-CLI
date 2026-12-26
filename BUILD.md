@@ -9,6 +9,7 @@ The project utilizes `PyInstaller` to bundle the Python CLI and the compiled Go 
 ## Prerequisites
 
 - **Go**: Version 1.26 or higher (required by `go.mod`).
+- **C compiler**: for ciadpi (ByeDPI). gcc on Linux, MinGW-w64 gcc for Windows builds.
 - **Python**: Version 3.11 or higher.
 - **Make**: For running build automation.
 - **Git**: For version control.
@@ -26,10 +27,10 @@ make build-linux-bin
 ```
 
 **What this does**:
-1. Compiles the Go engine (`engine/throne/`, built on the Throne core in the `third_party/Throne` submodule by `scripts/engine-go.sh`) into an ELF binary `pvpn-engine`. Run `git submodule update --init` first.
+1. Compiles the Go engine (`engine/throne/`, built on the Throne core in the `third_party/Throne` submodule by `scripts/engine-go.sh`) into an ELF binary `pvpn-engine`, and ciadpi (the `third_party/byedpi` submodule, built by `scripts/byedpi.sh`). Run `git submodule update --init` first.
 2. Creates a Python virtual environment (`.venv`).
 3. Installs `pyinstaller` inside the virtual environment.
-4. Bundles the Python scripts and the `pvpn-engine` binary into a single standalone executable using `pyinstaller --onefile`.
+4. Bundles the Python scripts, `pvpn-engine` and `ciadpi` (with its MIT license) into a single standalone executable using `pyinstaller --onefile`.
 5. The final output is placed in the `dist/` directory as `pvpn-next-linux`.
 
 You can also install it to your system (`/usr/local/bin` and `/usr/local/share/pvpn-next`):
@@ -61,7 +62,7 @@ make build-windows-docker
 ```
 
 This uses a multi-stage `Dockerfile.windows` to:
-1. Cross-compile the Go engine in a lightweight `golang` Alpine container.
+1. Cross-compile the Go engine and ciadpi in a lightweight `golang` Alpine container.
 2. Bundle the executable using PyInstaller inside a `pywine` Wine container.
 3. Export the final `pvpn-next-windows.exe` binary directly into your `dist/` folder.
 
@@ -71,7 +72,7 @@ The repository includes a `.woodpecker.yml` file designed for Codeberg / Woodpec
 Because Woodpecker primarily utilizes Linux runners, the pipeline is configured as follows:
 
 1. **Linux Engine**: Builds the Go engine natively using the `golang:latest` image.
-2. **Windows Engine**: Cross-compiles the Go engine for Windows using the `golang:latest` image.
+2. **Windows Engine**: Cross-compiles the Go engine and ciadpi for Windows using the `golang:latest` image.
 3. **Linux CLI**: Bundles the Linux release using the `python:3.14` image.
 4. **Windows CLI**: Uses the `tobix/pywine:3.14` Docker image (which includes a pre-configured Wine emulator and Windows Python) to successfully build the final `pvpn-next-windows.exe` without requiring a native Windows runner.
 

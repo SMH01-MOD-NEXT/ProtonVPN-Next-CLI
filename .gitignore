@@ -10,6 +10,9 @@ dist/
 # Binaries
 engine/pvpn-engine
 engine/pvpn-engine.exe
+engine/ciadpi
+engine/ciadpi.exe
+engine/ciadpi.LICENSE
 
 # Python
 .venv/

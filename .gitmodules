@@ -1,3 +1,6 @@
 [submodule "third_party/Throne"]
 	path = third_party/Throne
 	url = https://github.com/throneproj/Throne.git
+[submodule "third_party/byedpi"]
+	path = third_party/byedpi
+	url = https://github.com/hufrea/byedpi.git

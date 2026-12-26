@@ -65,7 +65,10 @@
             buildInputs = [ pythonEnv pkgs.makeWrapper ];
 
             buildPhase = ''
-              echo "Skipping make build"
+              runHook preBuild
+              # ciadpi for the ByeDPI API bypass; the engine has its own derivation.
+              bash scripts/byedpi.sh build engine/ciadpi
+              runHook postBuild
             '';
 
             installPhase = ''
@@ -78,6 +81,8 @@
               cp -r pvpn_cli/* $out/lib/pvpn-next/pvpn_cli/
 
               install -m 755 ${engine}/bin/pvpn-engine $out/lib/pvpn-next/engine/pvpn-engine
+              install -m 755 engine/ciadpi $out/lib/pvpn-next/engine/ciadpi
+              install -m 644 engine/ciadpi.LICENSE $out/lib/pvpn-next/engine/ciadpi.LICENSE
               
               ln -sf $out/lib/pvpn-next/pvpn-next $out/bin/pvpn-next
 

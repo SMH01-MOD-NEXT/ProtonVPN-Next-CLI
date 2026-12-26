@@ -1,7 +1,7 @@
-# Stage 1: Build the Go engine for Windows
+# Stage 1: Build the Go engine and ciadpi for Windows
 FROM golang:alpine AS engine-builder
 ARG NPROCS=1
-RUN apk add --no-cache git bash
+RUN apk add --no-cache git bash mingw-w64-gcc
 WORKDIR /src
 # The engine is built inside Throne's core module (third_party/Throne, a git
 # submodule: run `git submodule update --init` before building the image).
@@ -9,6 +9,10 @@ COPY engine/ /src/engine/
 COPY scripts/engine-go.sh /src/scripts/engine-go.sh
 COPY third_party/Throne/ /src/third_party/Throne/
 RUN GOOS=windows GOARCH=amd64 bash scripts/engine-go.sh build engine/pvpn-engine.exe
+# ciadpi, the local proxy of the ByeDPI API bypass (third_party/byedpi submodule).
+COPY scripts/byedpi.sh /src/scripts/byedpi.sh
+COPY third_party/byedpi/ /src/third_party/byedpi/
+RUN bash scripts/byedpi.sh build engine/ciadpi.exe
 WORKDIR /src/engine
 # Split-tunneling helper: intercepts per-application traffic with WinDivert.
 RUN GOOS=windows GOARCH=amd64 go build -p ${NPROCS} -ldflags="-s -w" -trimpath -o pvpn-split.exe ./splitter
@@ -29,6 +33,8 @@ COPY . .
 # Overwrite/Add the compiled Windows engine from Stage 1
 COPY --from=engine-builder /src/engine/pvpn-engine.exe engine/pvpn-engine.exe
 COPY --from=engine-builder /src/engine/pvpn-split.exe engine/pvpn-split.exe
+COPY --from=engine-builder /src/engine/ciadpi.exe engine/ciadpi.exe
+COPY --from=engine-builder /src/engine/ciadpi.LICENSE engine/ciadpi.LICENSE
 COPY --from=windivert-fetcher /out/WinDivert.dll engine/WinDivert.dll
 COPY --from=windivert-fetcher /out/WinDivert64.sys engine/WinDivert64.sys
 
@@ -47,6 +53,8 @@ RUN wine pip install --upgrade pyinstaller pyinstaller-hooks-contrib && \
         --add-data "engine/pvpn-split.exe;engine" \
         --add-data "engine/WinDivert.dll;engine" \
         --add-data "engine/WinDivert64.sys;engine" \
+        --add-data "engine/ciadpi.exe;engine" \
+        --add-data "engine/ciadpi.LICENSE;engine" \
         --collect-submodules pvpn_cli.split \
         pvpn-next && \
     wine pyinstaller --noupx --onefile \
@@ -58,6 +66,8 @@ RUN wine pip install --upgrade pyinstaller pyinstaller-hooks-contrib && \
         --add-data "engine/pvpn-split.exe;engine" \
         --add-data "engine/WinDivert.dll;engine" \
         --add-data "engine/WinDivert64.sys;engine" \
+        --add-data "engine/ciadpi.exe;engine" \
+        --add-data "engine/ciadpi.LICENSE;engine" \
         --collect-submodules pvpn_cli.split \
         pvpn-next
 
