@@ -6,18 +6,20 @@ class DeviceInfoProvider:
     
     def __init__(self):
         # Generate some realistic Android device fingerprinting data
-        self.android_version = "12"
-        self.manufacturer = "Google"
-        self.model = "Pixel 6"
+        self.android_version = "17"
+        self.manufacturer = "samsung"
+        self.model = "SM-S921U"  # Galaxy S24
         self.language = "en"
         self.region_code = "US"
         self.timezone = "America/New_York"
-        # 240 minutes offset is for UTC-4 (EDT)
-        self.timezone_offset = 240 
+        # Standard UTC offset in minutes with the sign inverted (UTC-5 -> 300),
+        # the same way the Android app computes it from TimeZone.rawOffset
+        self.timezone_offset = 300
         
-        # Consistent hash based on host UUID to act as Android ID
-        machine_id = str(uuid.getnode())
-        self.device_hash = self._java_string_hashcode(machine_id)
+        # Stable per host and device model, acts as the Android ID: a new device
+        # profile must not keep the identifier of the previous one
+        device_id = f"{uuid.getnode()}:{self.model}"
+        self.device_hash = self._java_string_hashcode(device_id)
 
     def _java_string_hashcode(self, s: str) -> int:
         h = 0
@@ -47,9 +49,9 @@ class DeviceInfoProvider:
                     "timezoneOffset": self.timezone_offset,
                     "isJailbreak": False,
                     "preferredContentSize": "1.0",
-                    "storageCapacity": 128.0,
+                    "storageCapacity": 256.0,
                     "isDarkmodeOn": False,
-                    "keyboards": ["com.google.android.inputmethod.latin"]
+                    "keyboards": ["com.samsung.android.honeyboard"]
                 }
             }
         }
