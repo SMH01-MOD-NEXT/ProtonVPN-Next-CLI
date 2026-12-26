@@ -31,7 +31,7 @@ def do_autosetup(proxy_override=None):
         print("2. Proton Mirrors via DoH (--proxy-mirrors)")
         print("3. Event - temporary bypass (--proxy-event)")
         print("   Own SOCKS5/HTTPS proxy: 'pvpn-next bypass-proxy HOST PORT', then 'pvpn-next set-bypass custom'")
-        print("   ByeDPI: coming soon")
+        print("   ByeDPI: 'pvpn-next set-bypass byedpi'")
         choices = {"0": "off", "1": "cloudflare", "2": "mirrors", "3": "event"}
 
         while True:

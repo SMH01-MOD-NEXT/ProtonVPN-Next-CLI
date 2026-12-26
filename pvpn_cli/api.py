@@ -21,6 +21,8 @@ from pvpn_cli.engine_settings import (
 from pvpn_cli import api_bypass
 from pvpn_cli.ai import routes as ai_routes
 from pvpn_cli import backup
+from pvpn_cli import byedpi
+from pvpn_cli import byedpi_tester
 from pvpn_cli import connection_health
 from pvpn_cli import country_spoof
 from pvpn_cli import debug_routes
@@ -1125,7 +1127,8 @@ def set_bypass():
         if "enabled" in data:
             api_bypass.set_enabled(request_flag(data["enabled"]), db)
     except api_bypass.BypassError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
+        return jsonify({"success": False, "error": str(exc), "code": exc.code}), 400
+    api_bypass.sync_byedpi(db)
     if (api_bypass.is_enabled(db) and api_bypass.get_strategy(db) == api_bypass.STRATEGY_EVENT
             and not api_bypass.cached_events(db)):
         api_bypass.refresh_event_bypass_async()
@@ -1168,6 +1171,54 @@ def set_bypass_proxy():
     except api_bypass.BypassError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return bypass_state_response(db)
+
+
+@app.route("/api/settings/bypass/byedpi", methods=["POST"])
+def set_bypass_byedpi():
+    """Body: {flags?, sni?}; omitted fields are kept.
+
+    Flags that ciadpi must not get are stored too, like on Android; the state reports
+    them in byedpi.error and requests then go direct.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Expected flags and/or sni."}), 400
+    db = Database()
+    try:
+        byedpi.set_settings(db, data.get("flags"), data.get("sni"))
+    except byedpi.ByeDpiError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    api_bypass.sync_byedpi(db)
+    return bypass_state_response(db)
+
+
+def byedpi_test_response():
+    return jsonify({"success": True, "test": byedpi_tester.tester.state()})
+
+
+@app.route("/api/settings/bypass/byedpi/test", methods=["GET"])
+def get_byedpi_test():
+    return byedpi_test_response()
+
+
+@app.route("/api/settings/bypass/byedpi/test", methods=["POST"])
+def start_byedpi_test():
+    """Body: {mode: "fast" | "medium" | "full"}. A strategy that reaches every site is applied."""
+    data = request.get_json(silent=True)
+    mode = str(data.get("mode") or "fast") if isinstance(data, dict) else "fast"
+    if mode not in byedpi_tester.MODES:
+        return jsonify({"success": False, "error": "Unknown test mode."}), 400
+    if not byedpi.is_available():
+        return jsonify({"success": False, "code": "byedpi_unavailable",
+                        "error": "ByeDPI is not installed: engine/ciadpi is missing"}), 400
+    byedpi_tester.tester.start(Database(), mode, on_applied=notify_status_change)
+    return byedpi_test_response()
+
+
+@app.route("/api/settings/bypass/byedpi/test", methods=["DELETE"])
+def stop_byedpi_test():
+    byedpi_tester.tester.stop()
+    return byedpi_test_response()
 
 
 @app.route("/api/settings/bypass/event/refresh", methods=["POST"])

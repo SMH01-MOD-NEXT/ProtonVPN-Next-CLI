@@ -6,9 +6,7 @@ Port of the Android strategies:
 - EventBypassConfig.kt / EventBypassRepository.kt: the temporary Event catalogue
 - DohClient.kt / DohFallbackInterceptor.kt / MirrorTrustManager.kt: Proton mirrors
 - NetworkModule.kt: custom SOCKS5 / HTTP proxy
-
-ByeDPI is reserved: the id is known so stored values survive, but it cannot be
-selected until its strategies are refreshed.
+- ByeDpiManager.kt: the local ByeDPI proxy (byedpi.py)
 
 Security notes:
 - Reverse proxies (Cloudflare, Deno, Event) terminate TLS and can read API
@@ -17,7 +15,9 @@ Security notes:
   leaf key is one of Proton's published SPKI pins, or when it is publicly valid
   for the original host. Nothing else is trusted.
 - Event entries must be HTTPS without credentials or fragments.
-- The SOCKS5 proxy resolves domain names itself, so DNS does not leak past it.
+- The custom SOCKS5 proxy resolves domain names itself, so DNS does not leak past it.
+- ByeDPI runs locally, so names are resolved here over encrypted DNS and it only
+  gets addresses; its own lookups would be plain system DNS.
 """
 import base64
 import hashlib
@@ -36,6 +36,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+from . import byedpi
 
 DIRECT_URL = "https://vpn-api.proton.me"
 CLOUDFLARE_URL = "https://pkvnext.smh01.workers.dev/api"
@@ -58,9 +60,9 @@ SELECTABLE_STRATEGIES = (
     STRATEGY_EVENT,
     STRATEGY_PROTON_MIRRORS,
     STRATEGY_CUSTOM_PROXY,
+    STRATEGY_BYEDPI,
 )
-UNAVAILABLE_STRATEGIES = (STRATEGY_BYEDPI,)
-KNOWN_STRATEGIES = SELECTABLE_STRATEGIES + (STRATEGY_DENO, STRATEGY_BYEDPI)
+KNOWN_STRATEGIES = SELECTABLE_STRATEGIES + (STRATEGY_DENO,)
 
 PROXY_TYPE_SOCKS = "socks"
 PROXY_TYPE_HTTP = "http"
@@ -118,6 +120,10 @@ OUR_TUNNEL_IFACES = ("awg0",)
 class BypassError(ValueError):
     """Raised for a strategy or proxy value that cannot be stored."""
 
+    def __init__(self, message: str, code: Optional[str] = None):
+        super().__init__(message)
+        self.code = code  # Lets the GUI translate the messages it knows.
+
 
 def _debug(message: str) -> None:
     if os.environ.get("PVPN_DEBUG_NETWORK") == "1":
@@ -162,10 +168,15 @@ def get_strategy(db=None) -> str:
     return raw if raw in KNOWN_STRATEGIES else DEFAULT_STRATEGY
 
 
+def unavailable_strategies() -> Tuple[str, ...]:
+    """ByeDPI needs the ciadpi binary, which a build may lack."""
+    return () if byedpi.is_available() else (STRATEGY_BYEDPI,)
+
+
 def effective_strategy(db=None) -> str:
-    """Strategy actually used for routing. Reserved ByeDPI falls back to mirrors."""
+    """Strategy actually used for routing. ByeDPI without its binary falls back to mirrors."""
     strategy = get_strategy(db)
-    return STRATEGY_PROTON_MIRRORS if strategy in UNAVAILABLE_STRATEGIES else strategy
+    return STRATEGY_PROTON_MIRRORS if strategy in unavailable_strategies() else strategy
 
 
 def is_enabled(db=None) -> bool:
@@ -192,8 +203,9 @@ def normalize_strategy(value: str) -> str:
 
 def set_strategy(value: str, db=None) -> str:
     strategy = normalize_strategy(value)
-    if strategy in UNAVAILABLE_STRATEGIES:
-        raise BypassError("ByeDPI is not available yet")
+    if strategy in unavailable_strategies():
+        raise BypassError("ByeDPI is not installed: engine/ciadpi is missing",
+                          code="byedpi_unavailable")
     db = _store(db)
     _migrate(db)
     db.set_setting(KEY_STRATEGY, strategy)
@@ -923,15 +935,34 @@ def socks5_connect(proxy_host: str, proxy_port: int, dest_host: str, dest_port: 
         raise
 
 
+def _socks_open(proxy: Dict[str, Any], host: str, port: int, timeout, source_address):
+    """A tunnel to host:port through the SOCKS5 proxy."""
+    def connect(destination: str) -> socket.socket:
+        return socks5_connect(proxy["host"], proxy["port"], destination, port,
+                              proxy.get("username", ""), proxy.get("password", ""),
+                              timeout, source_address)
+
+    if not proxy.get("resolve"):
+        return connect(host)
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    error: OSError = OSError(f"No address for {host}")
+    for info in sorted(found, key=lambda info: info[0] != socket.AF_INET):
+        try:
+            return connect(info[4][0])
+        except ConnectionRefusedError:
+            raise  # The proxy itself is gone.
+        except OSError as exc:
+            error = exc
+    raise error
+
+
 class _SocksHTTPSConnection(http.client.HTTPSConnection):
     def __init__(self, host, proxy: Dict[str, Any], **kwargs):
         super().__init__(host, **kwargs)
         self._proxy = proxy
 
     def connect(self):
-        raw = socks5_connect(self._proxy["host"], self._proxy["port"], self.host, self.port,
-                             self._proxy.get("username", ""), self._proxy.get("password", ""),
-                             self.timeout, self.source_address)
+        raw = _socks_open(self._proxy, self.host, self.port, self.timeout, self.source_address)
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
@@ -941,9 +972,8 @@ class _SocksHTTPConnection(http.client.HTTPConnection):
         self._proxy = proxy
 
     def connect(self):
-        self.sock = socks5_connect(self._proxy["host"], self._proxy["port"], self.host, self.port,
-                                   self._proxy.get("username", ""), self._proxy.get("password", ""),
-                                   self.timeout, self.source_address)
+        self.sock = _socks_open(self._proxy, self.host, self.port, self.timeout,
+                                self.source_address)
 
 
 class _SocksHTTPSHandler(urllib.request.HTTPSHandler):
@@ -996,6 +1026,31 @@ def custom_proxy_handlers(db=None) -> list:
     return _proxy_handlers(proxy)
 
 
+def byedpi_port_handlers(port: int) -> list:
+    """urllib handlers through the ciadpi listening on the loopback port."""
+    return _proxy_handlers(byedpi.proxy_settings(port))
+
+
+def byedpi_handlers(db=None) -> list:
+    """urllib handlers through ByeDPI while it is the active bypass, or none.
+
+    For requests to other services: Android's ProxySelector sends every request of the
+    shared client through ByeDPI.
+    """
+    db = _store(db)
+    if effective_strategy(db) != STRATEGY_BYEDPI or not should_use_bypass(db):
+        return []
+    port = byedpi.ensure_running(db)
+    return [] if port is None else byedpi_port_handlers(port)
+
+
+def sync_byedpi(db=None) -> None:
+    """Stops the local proxy once the settings no longer call for it."""
+    db = _store(db)
+    if effective_strategy(db) != STRATEGY_BYEDPI or not should_use_bypass(db):
+        byedpi.stop()
+
+
 # ------------------------------------------------------------------ routing
 
 def resolve_route(url: str, db=None, now: Optional[float] = None) -> Dict[str, Any]:
@@ -1022,6 +1077,8 @@ def resolve_route(url: str, db=None, now: Optional[float] = None) -> Dict[str, A
             return {"kind": "custom_proxy", "strategy": strategy, "host": host, "url": url,
                     "proxy": proxy}
         return direct
+    if strategy == STRATEGY_BYEDPI:
+        return {"kind": "byedpi", "strategy": strategy, "host": host, "url": url}
     if strategy == STRATEGY_PROTON_MIRRORS and host in MIRROR_HOSTS:
         return {"kind": "mirrors", "strategy": strategy, "host": host, "url": url}
     return direct
@@ -1062,6 +1119,21 @@ def urlopen(req, timeout=None, extra_handlers=(), db=None):
         req.full_url = route["url"]
     kind = route["kind"]
     _debug(f"{req.get_method()} {req.full_url} via {kind}")
+    if kind == "byedpi":
+        port = byedpi.ensure_running(db)
+        if port is not None:
+            handlers = byedpi_port_handlers(port)
+            try:
+                return _open(urllib.request.build_opener(*extra_handlers, *handlers), req, timeout)
+            except urllib.error.HTTPError:
+                raise
+            except urllib.error.URLError as exc:
+                # As on Android, direct is only tried once the local listener is gone.
+                if not isinstance(exc.reason, ConnectionRefusedError) or byedpi.is_alive(port):
+                    raise
+        return _open(urllib.request.build_opener(*extra_handlers), req, timeout)
+    if is_proton_api_host(route["host"]):
+        sync_byedpi(db)
     if kind == "custom_proxy":
         opener = urllib.request.build_opener(*extra_handlers, *_proxy_handlers(route["proxy"]))
         return _open(opener, req, timeout)
@@ -1135,9 +1207,11 @@ def state(db=None, now: Optional[float] = None) -> Dict[str, Any]:
         "effective_strategy": effective_strategy(db),
         "any_vpn_active": vpn_active,
         "active": enabled and not vpn_active,
-        "strategies": list(SELECTABLE_STRATEGIES),
-        "unavailable_strategies": list(UNAVAILABLE_STRATEGIES),
+        "strategies": [s for s in SELECTABLE_STRATEGIES if s not in unavailable_strategies()],
+        "unavailable_strategies": list(unavailable_strategies()),
         "proxy": get_proxy_settings(db),
+        "byedpi": dict(byedpi.get_settings(db), available=byedpi.is_available(),
+                       error=byedpi.settings_error(db)),
         "event": {
             "options": events,
             "selected_id": _get(db, KEY_EVENT_SELECTED),
@@ -1164,7 +1238,7 @@ STRATEGY_LABELS = {
     STRATEGY_EVENT: "Event",
     STRATEGY_PROTON_MIRRORS: "Proton Mirrors (DoH)",
     STRATEGY_CUSTOM_PROXY: "Custom Proxy (SOCKS5/HTTPS)",
-    STRATEGY_BYEDPI: "ByeDPI (coming soon)",
+    STRATEGY_BYEDPI: "ByeDPI",
 }
 
 

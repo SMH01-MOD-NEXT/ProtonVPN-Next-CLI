@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from . import api_bypass, country_spoof
+from . import api_bypass, byedpi, country_spoof
 from .awg import AWG_EXTRA_FIELDS, get_vpn_next_default, parse_awg_string
 from .engine_settings import (
     current_custom_dns, current_obfuscation, is_denied_resolver,
@@ -210,6 +210,8 @@ def _import_general(db, settings, report):
 def _export_api_bypass(db, settings):
     settings["api_bypass_enabled"] = "true" if api_bypass.is_enabled(db) else "false"
     settings["api_bypass_strategy"] = api_bypass.get_strategy(db)
+    saved = byedpi.get_settings(db)
+    settings.update(byedpi_flags=saved["flags"], byedpi_sni=saved["sni"])
     proxy = api_bypass.get_proxy_settings(db)
     if proxy["host"]:
         settings.update(
@@ -220,6 +222,17 @@ def _export_api_bypass(db, settings):
 
 
 def _import_api_bypass(db, settings, report):
+    # Unsafe flags are refused when ciadpi is started, so they are kept here as typed.
+    for key, argument, limit in (("byedpi_flags", "flags", byedpi.MAX_FLAGS_LENGTH),
+                                 ("byedpi_sni", "sni", byedpi.MAX_SNI_LENGTH)):
+        if key not in settings:
+            continue
+        value = _clean_text(re.sub(r"[\t\r\n]+", " ", settings[key]), limit + 1)
+        if len(value) <= limit:
+            byedpi.set_settings(db, **{argument: value})
+            report.applied.add(API_BYPASS)
+        else:
+            report.skip(API_BYPASS, key)
     # The proxy goes first so an enabled bypass never points at the previous one.
     for key, argument in PROXY_FIELDS:
         if key not in settings:

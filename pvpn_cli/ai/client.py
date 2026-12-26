@@ -48,6 +48,8 @@ def _request(provider: Dict[str, Any], url: str, api_key: str, body: Any = None)
 def _send(db, request: urllib.request.Request, use_bypass: bool) -> Any:
     # "Bypass AI blocks" only changes the route when the custom proxy strategy is set up.
     handlers = api_bypass.custom_proxy_handlers(db) if use_bypass else []
+    # ByeDPI takes every request while it is the active bypass, with or without that switch.
+    handlers = handlers or api_bypass.byedpi_handlers(db)
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=TIMEOUT) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)

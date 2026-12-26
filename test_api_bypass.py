@@ -93,10 +93,11 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual((False, ab.STRATEGY_CLOUDFLARE), ab.apply_choice("off", db))
         self.assertEqual("0", ab.status_value(db))
         self.assertEqual((True, ab.STRATEGY_CLOUDFLARE), ab.apply_choice("on", db))
-        for value in ("byedpi", "bbd", "bogus"):
-            with self.assertRaises(ab.BypassError):
-                ab.apply_choice(value, db)
+        with self.assertRaises(ab.BypassError):
+            ab.apply_choice("bogus", db)
         self.assertEqual(ab.STRATEGY_CLOUDFLARE, ab.get_strategy(db))
+        with mock.patch.object(ab.byedpi, "is_available", return_value=True):
+            self.assertEqual((True, ab.STRATEGY_BYEDPI), ab.apply_choice("bbd", db))
 
     def test_proxy_validation(self):
         db = FakeDb()

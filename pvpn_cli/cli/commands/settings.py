@@ -16,8 +16,7 @@ EVENT_RESULT_MESSAGES = {
     api_bypass.RESULT_BLOCKED_VPN: "Turn off the third-party VPN to update the address.",
     api_bypass.RESULT_UNREACHABLE: "Could not reach any mirror.",
 }
-BYPASS_OPTIONS_HINT = ("Available options: off, on, cloudflare, event, mirrors, custom "
-                       "(byedpi is coming soon)")
+BYPASS_OPTIONS_HINT = "Available options: off, on, cloudflare, event, mirrors, custom, byedpi"
 PROXY_TYPE_LABELS = {api_bypass.PROXY_TYPE_SOCKS: "SOCKS5", api_bypass.PROXY_TYPE_HTTP: "HTTPS/HTTP"}
 
 

@@ -38,7 +38,7 @@ PVPN-Next CLI is a powerful, unofficial cross-platform command-line client for P
 - **Device Spoofing**: Masks API calls with Android device fingerprints to blend in with official app traffic.
 - **Mandatory encrypted DNS**: Public hostnames are resolved over DoH by several providers at once, reached at pinned IPs, with DNS-over-TLS as a fallback (always on inside Russia). The preferred provider is selectable. Plain ISP DNS fallback and a disable option are intentionally not provided.
 - **Connection verification**: A handshake check by default, balanced or aggressive health checks that probe the tunnel and rebuild it after transport errors, or no check at all.
-- **API Bypass Routing**: Multiple fallback endpoints (Cloudflare, Netlify, Deno) to circumvent API blocks in censored regions.
+- **API Bypass Routing**: Multiple fallback endpoints (Cloudflare, Netlify, Deno) or a local [ByeDPI](https://github.com/hufrea/byedpi) proxy (MIT) to circumvent API blocks in censored regions.
 - **Restricted Linux Service**: Optional systemd broker performs only validated connect/disconnect operations, eliminating per-connection password prompts without a `NOPASSWD` sudo/doas rule.
 
 ## Linux system service

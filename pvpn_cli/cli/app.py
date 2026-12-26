@@ -123,7 +123,7 @@ def run_cli(args_list=None):
                 "  event       - Temporary Event bypass (see bypass-event)\n"
                 "  mirrors     - Proton mirrors via DNS-over-HTTPS\n"
                 "  custom      - Your own SOCKS5/HTTPS proxy (see bypass-proxy)\n"
-                "  byedpi      - Coming soon\n\n"
+                "  byedpi      - Local ByeDPI proxy\n\n"
                 "Legacy values 0-3 are still accepted (2/netlify now means cloudflare).\n"
                 "The bypass pauses automatically while any VPN is active."),
         formatter_class=argparse.RawDescriptionHelpFormatter)

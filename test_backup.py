@@ -133,13 +133,26 @@ class AndroidImportTest(BackupTestCase):
             {"host": "10.0.0.2", "port": 8080, "type": "http", "username": "user", "password": "secret"},
             api_bypass.get_proxy_settings(self.db))
 
-    def test_byedpi_is_reported_and_keeps_the_current_strategy(self):
-        report = self.restore(backup_file({"api_bypass_strategy": "byedpi"}))
+    def test_byedpi_is_restored(self):
+        flags = '-s1 -d1 -l:"\\x16 \\x03" -n {sni}'
+        with mock.patch.object(api_bypass.byedpi, "is_available", return_value=True):
+            self.restore(backup_file({
+                "api_bypass_strategy": "byedpi", "byedpi_flags": flags, "byedpi_sni": "example.org"}))
+
+        self.assertEqual("byedpi", api_bypass.get_strategy(self.db))
+        self.assertEqual({"flags": flags, "sni": "example.org"},
+                         api_bypass.byedpi.get_settings(self.db))
+
+    def test_byedpi_without_its_binary_keeps_the_current_strategy(self):
+        with mock.patch.object(api_bypass.byedpi, "is_available", return_value=False):
+            report = self.restore(backup_file({
+                "api_bypass_strategy": "byedpi", "byedpi_flags": "x" * 5000, "byedpi_sni": "y" * 300}))
 
         self.assertNotEqual("byedpi", api_bypass.get_strategy(self.db))
-        self.assertIn(
-            {"category": backup.API_BYPASS, "item": "api_bypass_strategy", "reason": "unsupported"},
-            report["skipped"])
+        for item, reason in (("api_bypass_strategy", "unsupported"), ("byedpi_flags", "invalid"),
+                             ("byedpi_sni", "invalid")):
+            self.assertIn({"category": backup.API_BYPASS, "item": item, "reason": reason},
+                          report["skipped"])
 
     def test_obfuscation_profiles_selection_and_engine_mode(self):
         custom = android_obfuscation_profile("abc", "Stealth", jc=7, i1="<b 0xff>")
