@@ -2,7 +2,7 @@ import uuid
 from typing import Dict, Any
 
 class DeviceInfoProvider:
-    SPOOFED_APP_VERSION = "5.18.75.1"
+    SPOOFED_APP_VERSION = "5.22.38.0"
     
     def __init__(self):
         # Generate some realistic Android device fingerprinting data
