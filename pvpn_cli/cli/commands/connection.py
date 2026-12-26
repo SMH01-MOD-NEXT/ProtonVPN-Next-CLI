@@ -182,6 +182,75 @@ def _wait_for_usable_tunnel(db, mode):
         print("[WARNING] The usability probe timed out; keeping the established tunnel", flush=True)
 
 
+def stored_awg_string(db):
+    """The globally selected AmneziaWG parameters and the name of the saved config they come from."""
+    mode = db.get_setting("active_awg_mode", "none")
+    if mode == "custom":
+        return db.get_setting("active_awg_custom_params", ""), None
+    if mode == "config":
+        cfg_id = db.get_setting("active_awg_config_id")
+        cfg = db.get_awg_config(cfg_id) if cfg_id else None
+        if cfg:
+            return cfg["params"], cfg["name"]
+    return "", None
+
+
+def tunnel_dns(db):
+    """The DNS servers of the tunnel: the "DNS =" line of the engine configuration."""
+    active_dns_name = db.get_setting("active_dns_profile", "cloudflare")
+    if active_dns_name == "proton":
+        return "10.2.0.1"
+    predefined = {
+        "cloudflare": "1.1.1.1, 1.0.0.1",
+        "adguard": "94.140.14.14, 94.140.15.15",
+        "google": "8.8.8.8, 8.8.4.4"
+    }
+    if active_dns_name in predefined:
+        return predefined[active_dns_name]
+    import json
+    try:
+        custom_dns = json.loads(db.get_setting("custom_dns_profiles", "{}"))
+        return custom_dns.get(active_dns_name, "10.2.0.1")
+    except:
+        return "10.2.0.1"
+
+
+def build_tunnel_config(db, private_key, public_key, entry_ip, awg_str, port=None):
+    """The [Interface]/[Peer] part of the engine configuration for one server."""
+    from pvpn_cli.awg import parse_awg_string
+
+    awg_params = parse_awg_string(awg_str) if awg_str else {}
+    # Each value becomes a line of the engine configuration and must not be able to add another one.
+    awg_params = {k: v for k, v in awg_params.items() if k.isprintable() and v.isprintable()}
+    keepalive = awg_params.pop("Persistentkeepalive", "") or "25"
+    
+    config_lines = [
+        "[Interface]",
+        f"PrivateKey = {private_key}",
+        "Address = 10.2.0.2/32"
+    ]
+    
+    config_lines.append(f"DNS = {tunnel_dns(db)}")
+    
+    mtu = db.get_setting("mtu", "1280")
+    if mtu:
+        config_lines.append(f"MTU = {mtu}")
+    
+    for k, v in awg_params.items():
+        config_lines.append(f"{k} = {v}")
+        
+    config_lines.extend([
+        "",
+        "[Peer]",
+        f"PublicKey = {public_key}",
+        f"Endpoint = {entry_ip}:{int(port) if port is not None and int(port) > 0 else (51820 if port is not None else int(db.get_setting('vpn_port', '0') or 0) or 51820)}",
+        "AllowedIPs = 0.0.0.0/0",
+        f"PersistentKeepalive = {keepalive}"
+    ])
+    
+    return "\n".join(config_lines) + "\n"
+
+
 def _connect(server_name: str, awg_str: str, port=None):
     db = Database()
     vpn = ProtonVpnApi()
@@ -225,23 +294,14 @@ def _connect(server_name: str, awg_str: str, port=None):
         print("[ERROR] No VPN private key found. Run 'register-cert' first.")
         sys.exit(1)
         
-    from pvpn_cli.awg import parse_awg_string
-    
     # "off" is an explicit API/profile override. An empty value keeps the
     # existing global-setting fallback for backwards compatibility.
     awg_explicitly_disabled = awg_str == "off"
     final_awg_str = "" if awg_explicitly_disabled else awg_str
     if not final_awg_str and not awg_explicitly_disabled:
-        mode = db.get_setting("active_awg_mode", "none")
-        if mode == "custom":
-            final_awg_str = db.get_setting("active_awg_custom_params", "")
-        elif mode == "config":
-            cfg_id = db.get_setting("active_awg_config_id")
-            if cfg_id:
-                cfg = db.get_awg_config(cfg_id)
-                if cfg:
-                    final_awg_str = cfg["params"]
-                    print(f"-> Using AWG Config: {Colors.OKCYAN}{cfg['name']}{Colors.ENDC}")
+        final_awg_str, config_name = stored_awg_string(db)
+        if config_name:
+            print(f"-> Using AWG Config: {Colors.OKCYAN}{config_name}{Colors.ENDC}")
 
     # Behind a proxy chain the endpoint takes its own AmneziaWG copy (AmneziaVpnManager.kt), whatever the
     # direct mode or a profile asks for.
@@ -255,56 +315,8 @@ def _connect(server_name: str, awg_str: str, port=None):
     elif awg_str:
         print(f"-> Using manually provided AWG parameters: {awg_str}")
 
-    awg_params = parse_awg_string(final_awg_str) if final_awg_str else {}
-    # Each value becomes a line of the engine configuration and must not be able to add another one.
-    awg_params = {k: v for k, v in awg_params.items() if k.isprintable() and v.isprintable()}
-    keepalive = awg_params.pop("Persistentkeepalive", "") or "25"
-    
-    config_lines = [
-        "[Interface]",
-        f"PrivateKey = {private_key}",
-        "Address = 10.2.0.2/32"
-    ]
-    
-    # DNS configuration
-    active_dns_name = db.get_setting("active_dns_profile", "cloudflare")
-    if active_dns_name == "proton":
-        dns_ips = "10.2.0.1"
-    else:
-        predefined = {
-            "cloudflare": "1.1.1.1, 1.0.0.1",
-            "adguard": "94.140.14.14, 94.140.15.15",
-            "google": "8.8.8.8, 8.8.4.4"
-        }
-        if active_dns_name in predefined:
-            dns_ips = predefined[active_dns_name]
-        else:
-            import json
-            try:
-                custom_dns = json.loads(db.get_setting("custom_dns_profiles", "{}"))
-                dns_ips = custom_dns.get(active_dns_name, "10.2.0.1")
-            except:
-                dns_ips = "10.2.0.1"
-                
-    config_lines.append(f"DNS = {dns_ips}")
-    
-    mtu = db.get_setting("mtu", "1280")
-    if mtu:
-        config_lines.append(f"MTU = {mtu}")
-    
-    for k, v in awg_params.items():
-        config_lines.append(f"{k} = {v}")
-        
-    config_lines.extend([
-        "",
-        "[Peer]",
-        f"PublicKey = {public_key}",
-        f"Endpoint = {entry_ip}:{int(port) if port is not None and int(port) > 0 else (51820 if port is not None else int(db.get_setting('vpn_port', '0') or 0) or 51820)}",
-        "AllowedIPs = 0.0.0.0/0",
-        f"PersistentKeepalive = {keepalive}"
-    ])
-    
-    config = "\n".join(config_lines) + "\n"
+    config = build_tunnel_config(db, private_key, public_key, entry_ip, final_awg_str, port)
+    dns_ips = tunnel_dns(db)
     
     # NetShield: the engine rejects DNS queries listed in these rule sets.
     from pvpn_cli import netshield
