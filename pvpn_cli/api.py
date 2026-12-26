@@ -29,6 +29,7 @@ from pvpn_cli import debug_routes
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
 from pvpn_cli import ip_rotation
+from pvpn_cli import update_check
 from pvpn_cli.dns_providers import PROVIDERS as DNS_PROVIDERS, PROVIDER_IDS as DNS_PROVIDER_IDS
 from pvpn_cli.region import get_country_from_locale, get_country_from_timezone, is_russian_region
 from pvpn_cli.auth import ProtonAuthApi
@@ -1458,6 +1459,26 @@ def get_settings():
         ],
         "dns_dot_locked_region": is_russian_region(),
     })
+
+update_checker = update_check.UpdateChecker()
+
+
+@app.route("/api/updates/check", methods=["POST"])
+def check_updates():
+    """Body: {version, manual?}: the GUI's own version and whether the user asked for the check."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    version = data.get("version")
+    if update_check.parse_version(version) is None:
+        return jsonify({"success": False, "error": "Unknown application version."}), 400
+    frequency = Database().get_setting("ota_check_frequency", "daily")
+    try:
+        update = update_checker.check(version, frequency, manual=data.get("manual") is True)
+    except update_check.UpdateCheckError as exc:
+        print(f"[WARNING] Update check failed: {exc}", flush=True)
+        return jsonify({"success": False, "code": "update_check_failed", "error": "Could not check for updates."}), 502
+    return jsonify({"success": True, "update": update})
+
 
 def apply_kill_switch_now(enabled):
     """Apply the kill switch to a live or dropped tunnel. Returns a warning or None."""
