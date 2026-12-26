@@ -1,5 +1,6 @@
 import errno
 import os
+import re
 import sys
 import locale
 import threading
@@ -15,7 +16,7 @@ from werkzeug.exceptions import HTTPException
 from pvpn_cli.database import Database
 from pvpn_cli.engine_settings import (
     GUI_DNS_PROFILE, PREDEFINED_DNS, current_custom_dns, current_obfuscation,
-    load_custom_dns_profiles, sync_dns_to_engine, sync_obfuscation_to_engine,
+    is_denied_resolver, load_custom_dns_profiles, sync_dns_to_engine, sync_obfuscation_to_engine,
 )
 from pvpn_cli import api_bypass
 from pvpn_cli import backup
@@ -1530,6 +1531,11 @@ def update_settings():
         "extended_cert", "connection_verification_mode", "handshake_timeout_seconds"
     ]
     from pvpn_cli.handshake import normalize_mode, normalize_timeout
+    # SettingsManager.setCustomDns: Russian resolvers are refused. Checked before the loop so that a
+    # rejected request changes nothing.
+    if any(is_denied_resolver(part) for part in re.split(r"[,;\s]+", str(data.get("custom_dns") or ""))):
+        return jsonify({"success": False, "code": "dns_resolver_denied",
+                        "error": "Russian DNS resolvers are not accepted"}), 400
     for key, value in data.items():
         if key == country_spoof.KEY_CODE:
             code = country_spoof.normalize_code(value)

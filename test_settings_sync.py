@@ -68,6 +68,17 @@ class SettingsBridgeTest(unittest.TestCase):
 
         self.assertEqual("true", enabled)
 
+    def test_russian_resolver_is_refused_and_nothing_is_saved(self):
+        client = api_module.app.test_client()
+        for value in ("77.88.8.8", "1.1.1.1, 83.220.169.155", "1.1.1.1 ::ffff:213.87.0.1"):
+            with self.subTest(value=value):
+                response = client.post("/api/settings", json={"auto_connect": "true", "custom_dns": value})
+
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("dns_resolver_denied", response.get_json()["code"])
+                self.assertEqual("", Database().get_setting("custom_dns", ""))
+                self.assertEqual("false", Database().get_setting("auto_connect", "false"))
+
     def test_custom_dns_becomes_a_profile(self):
         self.db.set_setting("custom_dns", "9.9.9.9, 149.112.112.112")
 
