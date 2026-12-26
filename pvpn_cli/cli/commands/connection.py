@@ -170,6 +170,18 @@ def _release_killswitch():
     RoutingManager(elevate_cmd)._release_killswitch()
 
 
+def _wait_for_usable_tunnel(db, mode):
+    """The balanced and aggressive "wait for verification", for a connect from the command line."""
+    from pvpn_cli import connection_health
+    # The GUI runs this wait itself so that it can show the verifying state.
+    if (mode not in connection_health.PROFILES or os.environ.get("PVPN_GUI_MODE") == "1"
+            or not connection_health.read_behavior(db).require_verification):
+        return
+    print("-> Checking that the tunnel carries traffic...", flush=True)
+    if not connection_health.wait_until_usable(mode):
+        print("[WARNING] The usability probe timed out; keeping the established tunnel", flush=True)
+
+
 def _connect(server_name: str, awg_str: str, port=None):
     db = Database()
     vpn = ProtonVpnApi()
@@ -311,6 +323,7 @@ def _connect(server_name: str, awg_str: str, port=None):
     # so the machine itself only talks to the last one.
     from pvpn_cli import proxy_chain
     route_ip = entry_ip
+    chain_hops = []
     if proxy_chain.is_enabled(db):
         try:
             chain_section, route_ip, chain_hops = proxy_chain.prepare(
@@ -379,6 +392,16 @@ def _connect(server_name: str, awg_str: str, port=None):
     
     from pvpn_cli.routing import RoutingManager
     rm = RoutingManager(elevate_cmd)
+
+    # Preflight: the last hop of a proxy chain is the only one this machine talks to.
+    # A kill switch still up from the replaced tunnel would block the check itself.
+    from pvpn_cli import connection_health, killswitch
+    if chain_hops and not killswitch.is_engaged(rm._elevate):
+        if not connection_health.proxy_is_reachable(chain_hops[-1], route_ip):
+            if connection_health.read_behavior(db).require_preflight:
+                print(f"[ERROR] Preflight failed: the proxy {route_ip} is unreachable")
+                sys.exit(1)
+            print(f"[WARNING] Preflight: the proxy {route_ip} is unreachable; connecting anyway")
         
     db.set_setting("active_server_name", server_name)
     db.set_setting("current_real_ip", "")
@@ -390,7 +413,7 @@ def _connect(server_name: str, awg_str: str, port=None):
 
     from pvpn_cli.handshake import (
         MAX_CONNECT_ATTEMPTS,
-        MODE_DISABLED,
+        MODE_HANDSHAKE,
         count_handshake_events,
         nudge_tunnel,
         read_settings,
@@ -423,7 +446,7 @@ def _connect(server_name: str, awg_str: str, port=None):
                 kill_switch=prepared_kill_switch,
             )
 
-            if verification_mode == MODE_DISABLED:
+            if verification_mode != MODE_HANDSHAKE:
                 break
 
             print(f"-> Waiting up to {handshake_timeout}s for the AmneziaWG handshake...", flush=True)
@@ -453,6 +476,8 @@ def _connect(server_name: str, awg_str: str, port=None):
                 )
                 sys.exit(1)
             print("-> Reconnecting to the same server...", flush=True)
+
+        _wait_for_usable_tunnel(db, verification_mode)
 
         if is_windows:
             try:

@@ -55,12 +55,12 @@ class LogPredicateTest(unittest.TestCase):
 
 
 class SettingsNormalizationTest(unittest.TestCase):
-    def test_only_two_modes_are_supported(self):
-        self.assertEqual(normalize_mode("disabled"), MODE_DISABLED)
-        self.assertEqual(normalize_mode("handshake"), MODE_HANDSHAKE)
+    def test_supported_modes(self):
+        for mode in (MODE_DISABLED, MODE_HANDSHAKE, "balanced", "aggressive"):
+            self.assertEqual(normalize_mode(mode.upper()), mode)
 
     def test_unknown_mode_falls_back_to_the_default(self):
-        self.assertEqual(normalize_mode("aggressive"), DEFAULT_MODE)
+        self.assertEqual(normalize_mode("paranoid"), DEFAULT_MODE)
         self.assertEqual(normalize_mode(None), DEFAULT_MODE)
 
     def test_mode_synonyms(self):

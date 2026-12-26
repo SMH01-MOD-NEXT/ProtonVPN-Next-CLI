@@ -21,10 +21,14 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 # Verification modes exposed in the UI.  "disabled" keeps the historical
-# behaviour (interface presence only), "handshake" requires a real handshake.
+# behaviour (interface presence only), "handshake" requires a real handshake,
+# "balanced" and "aggressive" probe the tunnel and watch its errors
+# (connection_health.py).
 MODE_DISABLED = "disabled"
 MODE_HANDSHAKE = "handshake"
-SUPPORTED_MODES = (MODE_DISABLED, MODE_HANDSHAKE)
+MODE_BALANCED = "balanced"
+MODE_AGGRESSIVE = "aggressive"
+SUPPORTED_MODES = (MODE_DISABLED, MODE_HANDSHAKE, MODE_BALANCED, MODE_AGGRESSIVE)
 DEFAULT_MODE = MODE_HANDSHAKE
 
 # Handshake deadline, mirroring the Android client's reconnect timeout.

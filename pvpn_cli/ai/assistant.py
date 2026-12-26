@@ -52,8 +52,9 @@ split_tunneling_enabled, split_tunneling_mode, server_load_display, theme, netsh
 ip_rotation_enabled, ip_rotation_interval (5|15|30|60), ip_rotation_keep_country,
 obfuscation_enabled, proxy_chain_enabled, proxy_chain_config,
 api_bypass_enabled, api_bypass_strategy, spoof_country_enabled, spoof_country_null,
-spoof_country_code, traffic_stats, connection_verification_mode (disabled|handshake),
-handshake_timeout (3..30 seconds).
+spoof_country_code, traffic_stats, connection_verification_mode (disabled|handshake|balanced|aggressive),
+connection_verification_required, connection_preflight_required, connection_failure_detection,
+connection_auto_reconnect, handshake_timeout (3..30 seconds).
 
 Rules:
 1. Only manage this app and VPN connections. Use {"action":"set_setting","key":"unsupported","value":"reason"} only when a request is app-related but unavailable.

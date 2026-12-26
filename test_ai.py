@@ -274,7 +274,9 @@ class PlanTest(AiTestCase):
             ("ip_rotation_interval", 30, "ip_rotation_interval_minutes", "30"),
             ("spoof_country_code", "de", "spoof_country_code", "DE"),
             ("traffic_stats", False, "traffic_stats_enabled", "false"),
-            ("connection_verification_mode", "BALANCED", "connection_verification_mode", "handshake"),
+            ("connection_verification_mode", "BALANCED", "connection_verification_mode", "balanced"),
+            ("connection_verification_mode", "RELAXED", "connection_verification_mode", "handshake"),
+            ("connection_auto_reconnect", False, "connection_auto_reconnect", "false"),
             ("handshake_timeout", 12, "handshake_timeout_seconds", "12"),
         )
         for key, value, stored_key, stored in expected:
@@ -310,7 +312,7 @@ class PlanTest(AiTestCase):
         def setting(key, value):
             return {"action": "set_setting", "key": key, "value": value}
 
-        for key in ("tor_mode", "connection_auto_reconnect", "unsupported", "ai_api_key"):
+        for key in ("tor_mode", "unsupported", "ai_api_key"):
             self.assert_refused("unsupported_setting", setting(key, True))
         for action in (setting("kill_switch", None), {"action": "set_kill_switch"},
                        setting("vpn_port", 70000), setting("ip_rotation_interval", 7),

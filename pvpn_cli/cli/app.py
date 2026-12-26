@@ -276,12 +276,12 @@ def run_cli(args_list=None):
     # Connection verification (AmneziaWG handshake)
     verification_parser = subparsers.add_parser(
         "verification",
-        help="Handshake-based connection verification",
-        epilog="Examples:\n  verification show\n  verification mode handshake\n  verification mode disabled\n  verification timeout 5",
+        help="Connection verification and health checks",
+        epilog="Examples:\n  verification show\n  verification mode handshake\n  verification mode balanced\n  verification mode disabled\n  verification timeout 5",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     verification_parser.add_argument("action", choices=["show", "mode", "timeout"], help="Action to perform")
-    verification_parser.add_argument("value", nargs="?", help="disabled|handshake for mode, seconds for timeout")
+    verification_parser.add_argument("value", nargs="?", help="disabled|handshake|balanced|aggressive for mode, seconds for timeout")
 
     # GUI Theme management
     theme_parser = subparsers.add_parser("gui-theme", help="GUI Theme management")

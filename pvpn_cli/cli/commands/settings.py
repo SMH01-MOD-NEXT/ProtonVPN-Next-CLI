@@ -338,10 +338,12 @@ def do_port(port_cmd, value=None):
 
 
 def do_verification(action: str, value: str = None):
-    """Show or change AmneziaWG handshake verification settings."""
+    """Show or change connection verification settings."""
     from pvpn_cli.handshake import (
         MAX_TIMEOUT_SECONDS,
         MIN_TIMEOUT_SECONDS,
+        MODE_AGGRESSIVE,
+        MODE_BALANCED,
         MODE_DISABLED,
         MODE_HANDSHAKE,
         SETTING_MODE,
@@ -358,6 +360,8 @@ def do_verification(action: str, value: str = None):
         labels = {
             MODE_DISABLED: "Disabled (interface presence only)",
             MODE_HANDSHAKE: "Verify handshake only",
+            MODE_BALANCED: "Balanced (checked while the app is running)",
+            MODE_AGGRESSIVE: "Aggressive (checked while the app is running)",
         }
         print("=== Connection verification ===")
         print(f"Mode:            {labels[mode]}")
@@ -366,11 +370,11 @@ def do_verification(action: str, value: str = None):
 
     if action == "mode":
         if value is None:
-            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Usage: verification mode <disabled|handshake>")
+            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Usage: verification mode <disabled|handshake|balanced|aggressive>")
             sys.exit(1)
         requested = value.strip().lower()
-        if requested not in (MODE_DISABLED, MODE_HANDSHAKE):
-            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Invalid mode. Use 'disabled' or 'handshake'.")
+        if requested not in (MODE_DISABLED, MODE_HANDSHAKE, MODE_BALANCED, MODE_AGGRESSIVE):
+            print(f"{Colors.FAIL}[ERROR]{Colors.ENDC} Invalid mode. Use 'disabled', 'handshake', 'balanced' or 'aggressive'.")
             sys.exit(1)
         mode = normalize_mode(requested)
         db.set_setting(SETTING_MODE, mode)

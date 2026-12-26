@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from pvpn_cli import api_bypass, backup, ip_rotation, netshield, proxy_chain
+from pvpn_cli import api_bypass, backup, connection_health, ip_rotation, netshield, proxy_chain
 from pvpn_cli.ai.assistant import THEMES, AssistantError, exit_country
 from pvpn_cli.engine_settings import current_obfuscation
 from pvpn_cli.profiles import ProfileService
@@ -46,6 +46,7 @@ BOOLEAN_SETTINGS = {
     "spoof_country_enabled": "spoof_country",
     "spoof_country_null": "spoof_country_null",
     "traffic_stats": "traffic_stats_enabled",
+    **{key: key for key in connection_health.BEHAVIOR_DEFAULTS},
 }
 RECONNECT_SETTINGS = frozenset({"allow_lan", "custom_dns", "vpn_port", "obfuscation_enabled",
                                 "obfuscation_config"})
@@ -386,7 +387,7 @@ def _set_setting(db, item: Dict[str, Any], plan: _Plan) -> None:
         mode = _text(value).lower()
         if mode not in ("disabled", "handshake", "relaxed", "balanced", "aggressive"):
             raise AssistantError("invalid_value", key=key)
-        plan.settings(connection_verification_mode="disabled" if mode == "disabled" else "handshake")
+        plan.settings(connection_verification_mode="handshake" if mode == "relaxed" else mode)
     else:  # handshake_timeout
         plan.settings(handshake_timeout_seconds=str(_integer(value, key, 3, 30)))
 

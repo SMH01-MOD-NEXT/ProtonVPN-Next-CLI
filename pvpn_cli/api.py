@@ -21,6 +21,7 @@ from pvpn_cli.engine_settings import (
 from pvpn_cli import api_bypass
 from pvpn_cli.ai import routes as ai_routes
 from pvpn_cli import backup
+from pvpn_cli import connection_health
 from pvpn_cli import country_spoof
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
@@ -154,10 +155,10 @@ def awg_log_path():
 
 def handshake_verification_enabled():
     """Whether the user requires a real handshake before showing Connected."""
-    from pvpn_cli.handshake import MODE_DISABLED, read_settings
+    from pvpn_cli.handshake import MODE_HANDSHAKE, read_settings
     try:
         mode, _timeout = read_settings()
-        return mode != MODE_DISABLED
+        return mode == MODE_HANDSHAKE
     except Exception:
         return False
 
@@ -1331,6 +1332,8 @@ ANDROID_PARITY_DEFAULTS = {
     # Encrypted DNS (DnsSettingsScreen.kt); doh.py reads both.
     "dns_provider_id": "",
     "dns_dot_fallback": "true",
+    # Connection behaviour of the balanced and aggressive verification modes.
+    **connection_health.BEHAVIOR_DEFAULTS,
     # Error Reporting toggles (ErrorReportingScreen.kt).
     **{key: "true" if enabled else "false" for key, enabled in CONSENT_DEFAULTS.items()},
     # Country spoofing (CountrySpoofingScreen.kt); the code itself is validated by country_spoof.
@@ -1965,6 +1968,8 @@ def vpn_connect():
                 time.sleep(0.25)
             if not tunnel_is_verified():
                 raise RuntimeError("The tunnel came up, but the server never answered a handshake")
+        else:
+            wait_for_usable_tunnel(db)
 
         with status_state["lock"]:
             status_state["vpn_state"] = "CONNECTED"
@@ -2096,21 +2101,36 @@ def get_logs():
             logs[filename] = "Log file not found."
     return jsonify(logs)
 
-def reconnect_after_handshake_loss():
-    """Rebuild the tunnel after the peer stopped answering handshakes."""
+def wait_for_usable_tunnel(db):
+    """The balanced and aggressive "wait for verification". A timed out probe keeps the tunnel."""
+    from pvpn_cli.handshake import read_settings
+    mode, _timeout = read_settings()
+    if mode not in connection_health.PROFILES or not connection_health.read_behavior(db).require_verification:
+        return
+    with status_state["lock"]:
+        status_state["vpn_state"] = "VERIFYING"
+    notify_status_change()
+    if not connection_health.wait_until_usable(mode, cancelled=connect_cancel.is_set):
+        print("[WARNING] The usability probe timed out; keeping the established tunnel", flush=True)
+    if connect_cancel.is_set():
+        raise ConnectCancelled()
+
+
+def reconnect_unhealthy_tunnel(reason):
+    """Rebuild the tunnel to the same server with the same port and obfuscation."""
     db = Database()
     server = db.get_setting("active_server_name", "") or "default"
     if not connection_operation_lock.acquire(blocking=False):
         return
     try:
-        print(f"-> Handshake lost; reconnecting to {server}", flush=True)
+        print(f"-> {reason}; reconnecting to {server}", flush=True)
         with status_state["lock"]:
             status_state["vpn_state"] = "CONNECTING"
         with handshake_state["lock"]:
             handshake_state["verified"] = False
         notify_status_change()
         try:
-            run_cli_elevated(["connect", server])
+            run_cli_elevated(["connect", server, *ip_rotation.load_overrides(db, server)])
         except SudoRequiredError as sudo_exc:
             # Without the system service an unattended reconnect cannot elevate.
             print("[WARNING] Automatic reconnect needs the privileged service; skipping", flush=True)
@@ -2124,24 +2144,49 @@ def reconnect_after_handshake_loss():
         notify_status_change()
 
 
+def watch_transport(monitor, mode):
+    """Balanced and aggressive modes: rebuild a tunnel whose engine keeps reporting transport failures."""
+    if mode not in connection_health.PROFILES or connection_operation_lock.locked() or not tunnel_is_active():
+        monitor.reset()
+        return
+    behavior = connection_health.read_behavior(Database())
+    if not behavior.detect_failures:
+        monitor.reset()
+        return
+    error_log = os.path.join(os.path.dirname(awg_log_path()), "client.log")
+    if not monitor.poll(mode, error_log, awg_log_path(), time.monotonic()) or not behavior.auto_reconnect:
+        return
+    if connection_health.probe_tunnel():
+        # One unreachable destination is not a dead tunnel.
+        monitor.recovered()
+        return
+    monitor.reconnecting(time.monotonic())
+    reconnect_unhealthy_tunnel("Tunnel transport is unresponsive")
+    monitor.reset()
+
+
 def handshake_watcher():
-    """Verify the tunnel by handshake and reconnect when the peer goes silent."""
+    """Watch the tunnel's health and reconnect when it stops answering."""
     from pvpn_cli.handshake import (
         HEALTH_STALLED,
         HEALTH_VERIFIED,
         HandshakeTracker,
+        MODE_HANDSHAKE,
         read_settings,
     )
 
     tracker = HandshakeTracker()
+    monitor = connection_health.TransportMonitor()
     while True:
         time.sleep(1)
         try:
-            if not handshake_verification_enabled():
+            mode, timeout = read_settings()
+            if mode != MODE_HANDSHAKE:
                 tracker.reset()
+                watch_transport(monitor, mode)
                 continue
 
-            _mode, timeout = read_settings()
+            monitor.reset()
             tracker.timeout_seconds = float(timeout)
 
             if not tunnel_is_active():
@@ -2169,7 +2214,7 @@ def handshake_watcher():
                 # AmneziaWG kept retrying a handshake past the deadline, so the
                 # session was dropped (typically by DPI). Rebuild it.
                 tracker.reset()
-                reconnect_after_handshake_loss()
+                reconnect_unhealthy_tunnel("Handshake lost")
         except Exception as exc:
             print(f"[WARNING] Handshake watcher error: {exc}", flush=True)
 
