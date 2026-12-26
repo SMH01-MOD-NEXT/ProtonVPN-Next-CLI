@@ -307,6 +307,10 @@ class PlanTest(AiTestCase):
         self.apply({"action": "set_obfuscation", "enabled": True})
         self.assertFalse(proxy_chain.is_enabled(self.db))
         self.assertEqual("true", self.db.get_setting("obfuscation_enabled"))
+        self.setting("obfuscation_advanced", True)
+        self.assertEqual("true", self.db.get_setting("obfuscation_advanced_mode"))
+        self.apply({"action": "set_obfuscation", "enabled": True, "advanced": False})
+        self.assertEqual("false", self.db.get_setting("obfuscation_advanced_mode"))
 
     def test_values_that_cannot_be_applied(self):
         def setting(key, value):
@@ -358,7 +362,8 @@ class PlanTest(AiTestCase):
         before = self.db.get_awg_config("vpn-next-default")["params"]
         plan = self.apply({"action": "set_awg_params", "jc": 7, "rekeyTimeout": "5"},
                           awg_config_name="Assistant")
-        self.assertEqual("awg_params_ignored", plan["warnings"][0]["code"])
+        self.assertEqual([], plan["warnings"])
+        self.assertEqual("5", backup.stored_params(self.db.get_awg_config("Assistant")["params"])["rekeytimeout"])
         self.assertEqual(before, self.db.get_awg_config("vpn-next-default")["params"])
         self.assertEqual("Assistant", self.db.get_setting("obfuscation_config"))
         self.assertEqual(7, backup.stored_params(self.db.get_awg_config("Assistant")["params"])["jc"])

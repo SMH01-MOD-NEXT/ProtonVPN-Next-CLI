@@ -11,9 +11,15 @@ os.environ["PVPN_DISABLE_SENTRY"] = "1"
 
 from pvpn_cli import api as api_module
 from pvpn_cli import api_bypass, backup
-from pvpn_cli.awg import DEFAULT_I1
+from pvpn_cli.awg import AWG_EXTRA_FIELDS, DEFAULT_I1
 from pvpn_cli.database import Database
 from pvpn_cli.split import model as split_model
+
+AWG2_FIELDS = {
+    "headerProtectionKey": "A" * 43 + "=", "contentPaddingAddition": "10-20", "rekeyAfterTime": "100-140",
+    "rekeyTimeout": "5", "rejectAfterTime": "180", "keepaliveTimeout": "10", "maxHandshakeAttempts": "18",
+    "persistentKeepaliveInterval": "20-30",
+}
 
 SERVERS = [
     {"ID": "nl-1", "Name": "NL-FREE#1", "EntryCountry": "NL", "City": "Amsterdam", "Tier": 0, "Load": 35, "Servers": []},
@@ -147,6 +153,44 @@ class AndroidImportTest(BackupTestCase):
         self.assertEqual("config", self.db.get_setting("active_awg_mode"))
         self.assertEqual(str(self.config("Stealth")["id"]), self.db.get_setting("active_awg_config_id"))
         self.assertIn("JC=7", self.config("Stealth")["params"])
+
+    def restore_selected_awg2_profile(self, **live):
+        custom = android_obfuscation_profile("abc", "Stealth", **AWG2_FIELDS)
+        return self.restore(backup_file({
+            "obfuscation_advanced_mode": "true", "custom_profiles": json.dumps([custom]),
+            "selected_profile_id": "abc", "awg_jc": "3", "awg_jmin": "1", "awg_jmax": "3", "awg_i1": "<b 0x01>",
+            **live,
+        }))
+
+    def test_awg2_settings_of_the_selected_profile_survive(self):
+        report = self.restore_selected_awg2_profile()
+
+        self.assertEqual([], report["skipped"])
+        self.assertEqual("true", self.db.get_setting("obfuscation_advanced_mode"))
+        self.assertEqual("Stealth", self.db.get_setting("obfuscation_config"))
+        params = backup.stored_params(self.config("Stealth")["params"])
+        for key, field in AWG_EXTRA_FIELDS.items():
+            self.assertEqual(AWG2_FIELDS[field], params[key], key)
+
+    def test_live_values_edit_the_selected_profile_and_keep_its_awg2_settings(self):
+        self.restore_selected_awg2_profile(awg_jc="9")
+
+        self.assertEqual("Stealth", self.db.get_setting("obfuscation_config"))
+        params = backup.stored_params(self.config("Stealth")["params"])
+        self.assertEqual((9, "5"), (params["jc"], params["rekeytimeout"]))
+
+    def test_live_values_prefer_a_profile_without_awg2_settings(self):
+        profiles = [
+            android_obfuscation_profile("a", "Tuned", **AWG2_FIELDS),
+            android_obfuscation_profile("b", "Plain"),
+        ]
+
+        self.restore(backup_file({
+            "custom_profiles": json.dumps(profiles),
+            "awg_jc": "3", "awg_jmin": "1", "awg_jmax": "3", "awg_i1": "<b 0x01>",
+        }))
+
+        self.assertEqual("Plain", self.db.get_setting("obfuscation_config"))
 
     def test_live_values_without_a_profile_become_a_config(self):
         self.restore(backup_file({"awg_jc": "9", "awg_jmax": "50"}), name="Imported")
@@ -323,6 +367,15 @@ class UntrustedInputTest(BackupTestCase):
         self.assertIsNone(self.config("Evil"))
         self.assertIsNone(self.db.get_setting("obfuscation_config"))
 
+    def test_awg2_settings_cannot_add_engine_config_lines(self):
+        for field in AWG2_FIELDS:
+            for payload in ("5\nPostUp = id", "5, JC=100"):
+                custom = android_obfuscation_profile("abc", "Evil", **{field: payload})
+
+                self.restore(backup_file({"custom_profiles": json.dumps([custom])}), [backup.OBFUSCATION])
+
+                self.assertIsNone(self.config("Evil"), field)
+
     def test_denied_and_malformed_resolvers_are_refused(self):
         for value in ("77.88.8.8", "1.1.1.1, 213.87.0.1", "::ffff:77.88.8.8", "fe80::1%x y",
                       "dns.example.com", "1.1.1.1\n8.8.8.8"):
@@ -419,6 +472,33 @@ class ExportTest(BackupTestCase):
         self.assertTrue(split_model.master_enabled(db=self.db))
         self.assertEqual({"/usr/bin/firefox", "10.0.0.0/8"},
                          {item["value"] for item in split_model.load_config()["items"]})
+
+
+class Awg2RoundTripTest(BackupTestCase):
+    def test_awg2_settings_round_trip_through_the_android_profile_fields(self):
+        key = AWG2_FIELDS["headerProtectionKey"]
+        self.db.add_awg_config("Stealth", f"JC=7, H1=1, H2=2, H3=3, H4=4, HEADERPROTECTIONKEY={key}, "
+                                          "REKEYTIMEOUT=5, PERSISTENTKEEPALIVE=20-30", 3)
+        self.db.set_setting("obfuscation_enabled", "true")
+        self.db.set_setting("obfuscation_config", "Stealth")
+        self.db.set_setting("obfuscation_advanced_mode", "true")
+        api_module.sync_obfuscation_to_engine(self.db)
+
+        data = self.export([backup.OBFUSCATION])
+
+        self.assertEqual("true", data["settings"]["obfuscation_advanced_mode"])
+        profile = json.loads(data["settings"]["custom_profiles"])[0]
+        self.assertEqual((key, "5", "20-30", ""), tuple(profile[field] for field in (
+            "headerProtectionKey", "rekeyTimeout", "persistentKeepaliveInterval", "rekeyAfterTime")))
+
+        self.db = self.fresh_installation()
+        report = self.restore(json.dumps(data), [backup.OBFUSCATION])
+
+        self.assertEqual([], report["skipped"])
+        self.assertEqual("true", self.db.get_setting("obfuscation_advanced_mode"))
+        params = backup.stored_params(self.config("Stealth")["params"])
+        self.assertEqual((key, "5", "20-30"), (
+            params["headerprotectionkey"], params["rekeytimeout"], params["persistentkeepalive"]))
 
 
 class BackupRouteTest(BackupTestCase):

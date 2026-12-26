@@ -17,14 +17,13 @@ from pvpn_cli import api_bypass, backup, connection_health, ip_rotation, netshie
 from pvpn_cli.ai.assistant import THEMES, AssistantError, exit_country
 from pvpn_cli.engine_settings import current_obfuscation
 from pvpn_cli.profiles import ProfileService
+from pvpn_cli.awg import AWG_EXTRA_FIELDS
 from pvpn_cli.split import model as split_model
 from pvpn_cli.vpn import ProtonVpnApi
 
 STANDARD_AWG_CONFIG = "vpn-next-default"
-AWG_ANDROID_ONLY = (
-    "headerProtectionKey", "contentPaddingAddition", "rekeyAfterTime", "rekeyTimeout",
-    "rejectAfterTime", "keepaliveTimeout", "maxHandshakeAttempts", "persistentKeepalive",
-)
+# Field names of the assistant for the AmneziaWG settings beyond the classic ones (AiActionExecutor.kt).
+AWG_EXTRA_ITEMS = {**AWG_EXTRA_FIELDS, "persistentkeepalive": "persistentKeepalive"}
 COUNTRY_NAMES = {
     "NETHERLANDS": "NL", "НИДЕРЛАНДЫ": "NL", "HOLLAND": "NL",
     "USA": "US", "США": "US", "AMERICA": "US",
@@ -43,6 +42,7 @@ BOOLEAN_SETTINGS = {
     "ip_rotation_enabled": ip_rotation.KEY_ENABLED,
     "ip_rotation_keep_country": ip_rotation.KEY_KEEP_COUNTRY,
     "obfuscation_enabled": "obfuscation_enabled",
+    "obfuscation_advanced": "obfuscation_advanced_mode",
     "spoof_country_enabled": "spoof_country",
     "spoof_country_null": "spoof_country_null",
     "traffic_stats": "traffic_stats_enabled",
@@ -231,17 +231,15 @@ def _awg_params(db, item: Dict[str, Any], selected: str, new_name: str, plan: _P
     configs = _configs(db)
     current = configs.get(selected)
     params = backup.stored_params(current["params"] if current else STANDARD_AWG_CONFIG)
-    for key in backup.AWG_KEYS:
-        value = item.get(key)
-        if value is None or (value == "" and key not in backup.AWG_SIGNATURE_KEYS):
+    for key in backup.AWG_PARAM_KEYS:
+        value = item.get(AWG_EXTRA_ITEMS.get(key, key))
+        clearable = key in backup.AWG_SIGNATURE_KEYS + backup.AWG_EXTRA_KEYS
+        if value is None or (value == "" and not clearable):
             continue
-        checked = backup.awg_value(key, value)
+        checked = "" if value == "" and key in backup.AWG_EXTRA_KEYS else backup.awg_value(key, value)
         if checked is None:
             raise AssistantError("invalid_value", key=key)
         params[key] = checked
-    ignored = [key for key in AWG_ANDROID_ONLY if _text(item.get(key))]
-    if ignored:
-        plan.warnings.append({"code": "awg_params_ignored", "params": {"fields": ", ".join(ignored)}})
 
     name = selected
     if not current or _is_built_in_config(selected):
@@ -271,6 +269,8 @@ def _set_awg(db, item: Dict[str, Any], options: Dict[str, str], plan: _Plan) -> 
 
 def _set_obfuscation(db, item: Dict[str, Any], options: Dict[str, str], plan: _Plan) -> None:
     values = {"obfuscation_enabled": _flag(item.get("enabled"))}
+    if item.get("advanced") is not None:
+        values["obfuscation_advanced_mode"] = _flag(item["advanced"])
     current = current_obfuscation(db)[1]
     selected = _text(item.get("profileId")) or current
     if selected != current and selected not in _configs(db):

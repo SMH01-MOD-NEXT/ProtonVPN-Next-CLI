@@ -36,7 +36,7 @@ Supported actions:
 - {"action":"update_profile","profileId":String?,"profileName":String?, plus any create_profile fields to change}
 - {"action":"delete_profile","profileId":String?,"profileName":String?}
 - {"action":"set_setting","key":String,"value":Any}
-- {"action":"set_obfuscation","enabled":Boolean,"profileId":String?,"params":Object?}
+- {"action":"set_obfuscation","enabled":Boolean,"advanced":Boolean?,"profileId":String?,"params":Object?}
 - {"action":"set_awg_params", any AmneziaWG fields: jc,jmin,jmax,s1,s2,s3,s4,h1-h4,i1-i5,junkLevel}
 - {"action":"refresh_servers"} (refreshes both country/server list and loads)
 - {"action":"connect","serverName":String?,"city":String?,"country":String?}
@@ -50,7 +50,7 @@ set_setting keys:
 auto_connect, notifications, kill_switch, allow_lan, reconnect_hint, vpn_port, custom_dns,
 split_tunneling_enabled, split_tunneling_mode, server_load_display, theme, netshield,
 ip_rotation_enabled, ip_rotation_interval (5|15|30|60), ip_rotation_keep_country,
-obfuscation_enabled, proxy_chain_enabled, proxy_chain_config,
+obfuscation_enabled, obfuscation_advanced, proxy_chain_enabled, proxy_chain_config,
 api_bypass_enabled, api_bypass_strategy, spoof_country_enabled, spoof_country_null,
 spoof_country_code, traffic_stats, connection_verification_mode (disabled|handshake|balanced|aggressive),
 connection_verification_required, connection_preflight_required, connection_failure_detection,

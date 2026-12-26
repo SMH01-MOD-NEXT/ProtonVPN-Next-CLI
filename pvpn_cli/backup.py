@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from . import api_bypass, country_spoof
-from .awg import get_vpn_next_default, parse_awg_string
+from .awg import AWG_EXTRA_FIELDS, get_vpn_next_default, parse_awg_string
 from .engine_settings import (
     current_custom_dns, current_obfuscation, is_denied_resolver,
     sync_dns_to_engine, sync_obfuscation_to_engine,
@@ -83,12 +83,11 @@ AWG_INT_KEYS = ("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")
 AWG_HEADER_KEYS = ("h1", "h2", "h3", "h4")
 AWG_SIGNATURE_KEYS = ("i1", "i2", "i3", "i4", "i5")
 AWG_KEYS = AWG_INT_KEYS + AWG_HEADER_KEYS + AWG_SIGNATURE_KEYS
-# ObfuscationProfile fields the desktop engine has no counterpart for.
-ANDROID_ONLY_PROFILE_FIELDS = (
-    "headerProtectionKey", "contentPaddingAddition", "rekeyAfterTime", "rekeyTimeout",
-    "rejectAfterTime", "keepaliveTimeout", "maxHandshakeAttempts", "persistentKeepaliveInterval",
-)
-
+# Android keeps these in its obfuscation profiles only, not among the live awg_* preferences.
+AWG_EXTRA_KEYS = tuple(AWG_EXTRA_FIELDS)
+AWG_PARAM_KEYS = AWG_KEYS + AWG_EXTRA_KEYS
+# A number or a "20-30" range.
+AWG_RANGE_KEYS = AWG_HEADER_KEYS + tuple(key for key in AWG_EXTRA_KEYS if key != "headerprotectionkey")
 ANDROID_PROTOCOL = "AmneziaWG"
 _PROFILE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
@@ -253,7 +252,7 @@ def awg_value(key, value):
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if key in AWG_HEADER_KEYS:
+    if key in AWG_RANGE_KEYS:
         return text if re.fullmatch(r"[0-9]{1,10}(-[0-9]{1,10})?", text) else None
     # Stored as "K=V, K=V" and written to the engine config one per line, so a
     # comma or a line break would turn into extra parameters.
@@ -266,16 +265,18 @@ def _engine_params():
     """What a parameter a stored config leaves out means to the engine."""
     params = dict.fromkeys(AWG_INT_KEYS, 0)
     params.update(h1="1", h2="2", h3="3", h4="4")
-    params.update(dict.fromkeys(AWG_SIGNATURE_KEYS, ""))
+    params.update(dict.fromkeys(AWG_SIGNATURE_KEYS + AWG_EXTRA_KEYS, ""))
     return params
 
 
 def _standard_params():
     """Android's standard profile, also its fallback for absent values."""
-    return {
+    params = dict.fromkeys(AWG_EXTRA_KEYS, "")
+    params.update({
         key.lower(): int(value) if key.lower() in AWG_INT_KEYS else value
         for key, value in get_vpn_next_default().items()
-    }
+    })
+    return params
 
 
 def _overlay(params, source, prefix=""):
@@ -306,7 +307,7 @@ def stored_params(text):
 
 
 def serialize_params(params):
-    return ", ".join(f"{key.upper()}={params[key]}" for key in AWG_KEYS if params[key] != "")
+    return ", ".join(f"{key.upper()}={params[key]}" for key in AWG_PARAM_KEYS if params.get(key, "") != "")
 
 
 def _configs_by_name(db):
@@ -326,8 +327,9 @@ def _selected_config(db, configs):
 def _android_obfuscation_profile(config):
     level = config.get("junk_level")
     profile = {"id": _obfuscation_id(config["name"]), "name": config["name"], "isReadOnly": False}
-    profile.update(stored_params(config["params"]))
-    profile.update(dict.fromkeys(ANDROID_ONLY_PROFILE_FIELDS, ""))
+    params = stored_params(config["params"])
+    profile.update({key: params[key] for key in AWG_KEYS})
+    profile.update({field: params[key] for key, field in AWG_EXTRA_FIELDS.items()})
     profile["junkLevel"] = level if level in (0, 1, 2, 3) else 3
     return profile
 
@@ -342,6 +344,7 @@ def _export_obfuscation(db, settings):
         if name != STANDARD_CONFIG and (name not in BUILTIN_CONFIGS or name in referenced)
     ]
     settings["obfuscation_enabled"] = current_obfuscation(db)[0]
+    settings["obfuscation_advanced_mode"] = db.get_setting("obfuscation_advanced_mode", "false")
     settings["custom_profiles"] = json.dumps(custom, ensure_ascii=False)
     settings["desktop_obfuscation_config"] = selected
 
@@ -366,6 +369,13 @@ def _read_obfuscation_profile(entry):
     params = _standard_params()
     if _overlay(params, entry):
         return None
+    for key, field in AWG_EXTRA_FIELDS.items():
+        if entry.get(field, "") == "":
+            continue
+        value = awg_value(key, entry[field])
+        if value is None:
+            return None
+        params[key] = value
     level = entry.get("junkLevel", 3)
     level = int(level) if level in (0, 1, 2, 3) else 3
     return {"id": profile_id, "name": name, "params": params, "junk_level": level}
@@ -449,8 +459,14 @@ def _select_obfuscation(db, settings, names, replaced, imported_name, report):
         report.skip(OBFUSCATION, bad)
         return  # A partly restored parameter set would not connect.
 
-    for name in hints + [name for name in configs if name not in replaced]:
-        if stored_params(configs[name]["params"]) == live:
+    # The live values carry no extras, so among equal configs one without any is the closest.
+    others = sorted(
+        (name for name in configs if name not in replaced),
+        key=lambda name: any(stored_params(configs[name]["params"])[key] for key in AWG_EXTRA_KEYS),
+    )
+    for name in hints + others:
+        stored = stored_params(configs[name]["params"])
+        if all(stored[key] == live[key] for key in AWG_KEYS):
             report.store(db, OBFUSCATION, "obfuscation_config", name)
             return
     # On Android the live values are the selected profile's. A desktop file only
@@ -460,6 +476,9 @@ def _select_obfuscation(db, settings, names, replaced, imported_name, report):
         target = next((name for name in hints if name not in BUILTIN_CONFIGS), None)
     if target is None:
         target = _free_name(imported_name, (set(configs) - replaced) | set(BUILTIN_CONFIGS))
+    else:
+        stored = stored_params(configs[target]["params"])
+        live.update({key: stored[key] for key in AWG_EXTRA_KEYS})
     level = settings.get("awg_junk_level", "0")
     db.add_awg_config(target, serialize_params(live), int(level) if level in ("0", "1", "2", "3") else 3)
     report.store(db, OBFUSCATION, "obfuscation_config", target)
@@ -468,7 +487,7 @@ def _select_obfuscation(db, settings, names, replaced, imported_name, report):
 def _import_obfuscation(db, settings, report, imported_name):
     """Returns ({file profile id: config name}, configs the file replaces)."""
     names, replaced = {ANDROID_STANDARD_ID: STANDARD_CONFIG}, set()
-    keys = {"obfuscation_enabled", "custom_profiles", "desktop_obfuscation_config"}
+    keys = {"obfuscation_enabled", "obfuscation_advanced_mode", "custom_profiles", "desktop_obfuscation_config"}
     keys.update(f"awg_{key}" for key in AWG_KEYS)
     if not keys & set(settings):
         return names, replaced
@@ -483,6 +502,9 @@ def _import_obfuscation(db, settings, report, imported_name):
         enabled = _bool_text(settings["obfuscation_enabled"])
         report.applied.add(OBFUSCATION)
     db.set_setting("obfuscation_enabled", enabled)
+    if "obfuscation_advanced_mode" in settings:
+        report.store(db, OBFUSCATION, "obfuscation_advanced_mode",
+                     _bool_text(settings["obfuscation_advanced_mode"]))
     sync_obfuscation_to_engine(db)
     return names, replaced
 
