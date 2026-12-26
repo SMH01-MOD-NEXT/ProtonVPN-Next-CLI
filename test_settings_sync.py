@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ["PVPN_DISABLE_SENTRY"] = "1"
 
@@ -182,6 +183,33 @@ class SettingsRouteTest(unittest.TestCase):
 
         self.assertEqual(200, response.status_code)
         self.assertEqual("config", Database().get_setting("active_awg_mode"))
+
+    def test_encrypted_dns_settings(self):
+        with mock.patch.object(api_module, "is_russian_region", return_value=False):
+            body = self.client.get("/api/settings").get_json()
+            self.assertEqual(["cloudflare", "google", "quad9", "mullvad", "dns0"],
+                             [item["id"] for item in body["dns_providers"]])
+            self.assertFalse(body["dns_dot_locked_region"])
+            self.assertEqual("true", body["settings"]["dns_dot_fallback"])
+
+            response = self.client.post("/api/settings", json={"dns_provider_id": "quad9", "dns_dot_fallback": False})
+            self.assertEqual(200, response.status_code)
+            self.assertEqual("quad9", Database().get_setting("dns_provider_id"))
+            self.assertEqual("false", Database().get_setting("dns_dot_fallback"))
+
+            response = self.client.post("/api/settings", json={"dns_provider_id": "yandex"})
+            self.assertEqual(400, response.status_code)
+            self.assertEqual("quad9", Database().get_setting("dns_provider_id"))
+
+            self.client.post("/api/settings", json={"dns_provider_id": ""})  # Back to automatic.
+            self.assertEqual("", Database().get_setting("dns_provider_id"))
+
+    def test_dot_fallback_cannot_be_switched_off_in_russia(self):
+        with mock.patch.object(api_module, "is_russian_region", return_value=True):
+            response = self.client.post("/api/settings", json={"dns_dot_fallback": "false"})
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("dns_dot_locked_region", response.get_json()["code"])
+        self.assertEqual("true", Database().get_setting("dns_dot_fallback", "true"))
 
     def test_posting_custom_dns_reaches_the_connection_path(self):
         response = self.client.post("/api/settings", json={"custom_dns": "8.8.8.8, 8.8.4.4"})

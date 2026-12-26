@@ -25,6 +25,8 @@ from pvpn_cli import country_spoof
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
 from pvpn_cli import ip_rotation
+from pvpn_cli.dns_providers import PROVIDERS as DNS_PROVIDERS, PROVIDER_IDS as DNS_PROVIDER_IDS
+from pvpn_cli.region import get_country_from_locale, get_country_from_timezone, is_russian_region
 from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.vpn import ProtonVpnApi
 from pvpn_cli.profiles import ProfileService, ProfileValidationError
@@ -205,117 +207,9 @@ last_status_cache = {
     "lock": threading.Lock()
 }
 
-def get_country_from_locale():
-    """Extracts country code from system locale."""
-    try:
-        import locale
-        loc, _ = locale.getdefaultlocale()
-        if loc:
-            # Handle formats like 'ru_RU', 'en_US.UTF-8', 'ru'
-            parts = loc.replace(".", "_").split("_")
-            for p in parts:
-                if len(p) == 2 and p.isupper():
-                    return p.upper()
-            # If only language is given (e.g. 'ru'), we can't be 100% sure but 'RU' is a good guess
-            if len(parts[0]) == 2:
-                lang_to_country = {"ru": "RU", "uk": "UA", "be": "BY", "kk": "KZ", "en": "US"}
-                return lang_to_country.get(parts[0].lower())
-    except:
-        pass
-    return None
-
-def get_country_from_timezone():
-    """
-    Tries to guess the country code from the system timezone.
-    Returns ISO country code (e.g. 'US', 'RU') or 'US' as fallback.
-    """
-    try:
-        # 1. Try to read from /etc/timezone (Linux)
-        tz = ""
-        if os.path.exists("/etc/timezone"):
-            with open("/etc/timezone", "r") as f:
-                tz = f.read().strip()
-        # 2. Try to read from symlink /etc/localtime
-        elif os.path.islink("/etc/localtime"):
-            tz = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
-
-        if not tz:
-            # Fallback for other systems or if detection fails
-            import time
-            tz = time.tzname[0]
-
-        # Mapping common timezones to country codes
-        # Expanded to include many more regions
-        mapping = {
-            # Russia
-            "Europe/Moscow": "RU", "Europe/Kaliningrad": "RU", "Europe/Samara": "RU",
-            "Europe/Volgograd": "RU", "Europe/Saratov": "RU", "Europe/Ulyanovsk": "RU",
-            "Europe/Astrakhan": "RU", "Europe/Kirov": "RU", "Asia/Yekaterinburg": "RU",
-            "Asia/Omsk": "RU", "Asia/Novosibirsk": "RU", "Asia/Barnaul": "RU",
-            "Asia/Tomsk": "RU", "Asia/Novokuznetsk": "RU", "Asia/Krasnoyarsk": "RU",
-            "Asia/Irkutsk": "RU", "Asia/Chita": "RU", "Asia/Yakutsk": "RU",
-            "Asia/Khandyga": "RU", "Asia/Vladivostok": "RU", "Asia/Ust-Nera": "RU",
-            "Asia/Magadan": "RU", "Asia/Sakhalin": "RU", "Asia/Srednekolymsk": "RU",
-            "Asia/Anadyr": "RU", "Asia/Kamchatka": "RU", "Moscow": "RU", "MSK": "RU",
-
-            # Europe
-            "Europe/London": "GB", "Europe/Dublin": "IE", "Europe/Paris": "FR",
-            "Europe/Berlin": "DE", "Europe/Rome": "IT", "Europe/Madrid": "ES",
-            "Europe/Amsterdam": "NL", "Europe/Brussels": "BE", "Europe/Zurich": "CH",
-            "Europe/Vienna": "AT", "Europe/Warsaw": "PL", "Europe/Prague": "CZ",
-            "Europe/Budapest": "HU", "Europe/Stockholm": "SE", "Europe/Oslo": "NO",
-            "Europe/Copenhagen": "DK", "Europe/Helsinki": "FI", "Europe/Athens": "GR",
-            "Europe/Istanbul": "TR", "Europe/Kiev": "UA", "Europe/Bucharest": "RO",
-            "Europe/Sofia": "BG", "Europe/Belgrade": "RS", "Europe/Bratislava": "SK",
-            "Europe/Ljubljana": "SI", "Europe/Zagreb": "HR", "Europe/Tallinn": "EE",
-            "Europe/Riga": "LV", "Europe/Vilnius": "LT", "Europe/Minsk": "BY",
-            "Europe/Chisinau": "MD", "GMT": "GB", "BST": "GB", "CET": "DE", "EET": "FI",
-
-            # North America
-            "America/New_York": "US", "America/Chicago": "US", "America/Denver": "US",
-            "America/Los_Angeles": "US", "America/Phoenix": "US", "America/Anchorage": "US",
-            "America/Honolulu": "US", "America/Toronto": "CA", "America/Vancouver": "CA",
-            "America/Mexico_City": "MX", "EST": "US", "EDT": "US", "CST": "US", "CDT": "US",
-            "MST": "US", "MDT": "US", "PST": "US", "PDT": "US",
-
-            # Asia
-            "Asia/Tokyo": "JP", "Asia/Seoul": "KR", "Asia/Shanghai": "CN",
-            "Asia/Hong_Kong": "HK", "Asia/Singapore": "SG", "Asia/Dubai": "AE",
-            "Asia/Bangkok": "TH", "Asia/Jakarta": "ID", "Asia/Ho_Chi_Minh": "VN",
-            "Asia/Manila": "PH", "Asia/Kuala_Lumpur": "MY", "Asia/Taipei": "TW",
-            "Asia/Jerusalem": "IL", "Asia/Riyadh": "SA", "Asia/Tehran": "IR",
-
-            # Australia & Oceania
-            "Australia/Sydney": "AU", "Australia/Melbourne": "AU", "Australia/Perth": "AU",
-            "Australia/Brisbane": "AU", "Australia/Adelaide": "AU", "Pacific/Auckland": "NZ",
-
-            # South America
-            "America/Sao_Paulo": "BR", "America/Buenos_Aires": "AR", "America/Santiago": "CL",
-            "America/Bogota": "CO", "America/Lima": "PE"
-        }
-
-        country = mapping.get(tz)
-        if not country:
-            # Try partial match (e.g. if tz is "Europe/Volgograd (MSK+0)")
-            for key in mapping:
-                if key in tz:
-                    return mapping[key]
-
-        return country or get_country_from_locale() or "US"
-    except:
-        return get_country_from_locale() or "US"
-
 REAL_LOCATION_REFRESH_SECONDS = 300
 REAL_LOCATION_RETRY_SECONDS = 30
 VPN_LOCATION_RETRY_SECONDS = 60
-
-
-def is_russian_region():
-    """RegionUtils.isRussianRegion: Russian timezone or Russian locale."""
-    try:
-        return get_country_from_timezone() == "RU" or get_country_from_locale() == "RU"
-    except Exception:
-        return False
 
 
 def location_tunnel_up():
@@ -1434,6 +1328,9 @@ ANDROID_PARITY_DEFAULTS = {
     ip_rotation.KEY_INTERVAL: str(ip_rotation.DEFAULT_INTERVAL_MINUTES),
     "ai_enabled": "false",
     "ota_check_frequency": "daily",
+    # Encrypted DNS (DnsSettingsScreen.kt); doh.py reads both.
+    "dns_provider_id": "",
+    "dns_dot_fallback": "true",
     # Error Reporting toggles (ErrorReportingScreen.kt).
     **{key: "true" if enabled else "false" for key, enabled in CONSENT_DEFAULTS.items()},
     # Country spoofing (CountrySpoofingScreen.kt); the code itself is validated by country_spoof.
@@ -1447,6 +1344,7 @@ ANDROID_PARITY_CHOICES = {
     "netshield_level": set(netshield.LEVELS),
     ip_rotation.KEY_INTERVAL: set(ip_rotation.INTERVAL_CHOICES),
     "ota_check_frequency": {"hourly", "daily", "weekly", "monthly", "disabled"},
+    "dns_provider_id": {"", *DNS_PROVIDER_IDS},
 }
 
 
@@ -1491,7 +1389,15 @@ def get_settings():
     for key, default in ANDROID_PARITY_DEFAULTS.items():
         settings[key] = db.get_setting(key, default)
     settings[country_spoof.KEY_CODE] = country_spoof.normalize_code(db.get_setting(country_spoof.KEY_CODE, "")) or ""
-    return jsonify({"success": True, "settings": settings})
+    return jsonify({
+        "success": True,
+        "settings": settings,
+        "dns_providers": [
+            {"id": item.id, "name": item.display_name, "jurisdiction": item.jurisdiction}
+            for item in DNS_PROVIDERS
+        ],
+        "dns_dot_locked_region": is_russian_region(),
+    })
 
 def apply_kill_switch_now(enabled):
     """Apply the kill switch to a live or dropped tunnel. Returns a warning or None."""
@@ -1539,6 +1445,11 @@ def update_settings():
     if any(is_denied_resolver(part) for part in re.split(r"[,;\s]+", str(data.get("custom_dns") or ""))):
         return jsonify({"success": False, "code": "dns_resolver_denied",
                         "error": "Russian DNS resolvers are not accepted"}), 400
+    # SettingsManager.setDnsOverTlsFallbackEnabled: cannot be switched off inside Russia.
+    if ("dns_dot_fallback" in data and is_russian_region()
+            and normalize_parity_value("dns_dot_fallback", data["dns_dot_fallback"]) == "false"):
+        return jsonify({"success": False, "code": "dns_dot_locked_region",
+                        "error": "DNS over TLS is required in this region"}), 400
     for key, value in data.items():
         if key == country_spoof.KEY_CODE:
             code = country_spoof.normalize_code(value)

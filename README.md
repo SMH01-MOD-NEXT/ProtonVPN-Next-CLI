@@ -36,7 +36,7 @@ PVPN-Next CLI is a powerful, unofficial cross-platform command-line client for P
   - Keep the session alive and refresh API tokens every 12 hours.
   - Dynamically renew AmneziaWG certificates when required by the Proton API.
 - **Device Spoofing**: Masks API calls with Android device fingerprints to blend in with official app traffic.
-- **Mandatory DNS-over-HTTPS**: Public hostnames are always resolved through encrypted DoH using direct bootstrap IPs. Plain ISP DNS fallback and a disable option are intentionally not provided.
+- **Mandatory encrypted DNS**: Public hostnames are resolved over DoH by several providers at once, reached at pinned IPs, with DNS-over-TLS as a fallback (always on inside Russia). The preferred provider is selectable. Plain ISP DNS fallback and a disable option are intentionally not provided.
 - **API Bypass Routing**: Multiple fallback endpoints (Cloudflare, Netlify, Deno) to circumvent API blocks in censored regions.
 - **Restricted Linux Service**: Optional systemd broker performs only validated connect/disconnect operations, eliminating per-connection password prompts without a `NOPASSWD` sudo/doas rule.
 
