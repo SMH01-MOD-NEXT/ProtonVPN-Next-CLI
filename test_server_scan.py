@@ -1,11 +1,14 @@
 """Tests for the server scan prober: crypto vectors, a full Noise_IKpsk2
 exchange against a local responder (with AmneziaWG framing) and BaselineGate."""
 
+import base64
 import secrets
 import socket
 import struct
 import threading
 import unittest
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
 from pvpn_cli import server_probe as p
 from pvpn_cli.server_scan import BaselineGate, availability_badges, classify, normalize_preferences
@@ -27,6 +30,7 @@ class Responder(threading.Thread):
         self.stop = threading.Event()
         self.sessions = {}
         self.transport_seen = 0
+        self.transport_sizes = []
 
     def run(self):
         while not self.stop.is_set():
@@ -35,12 +39,35 @@ class Responder(threading.Thread):
             except socket.timeout:
                 continue
             init_len = self.obf.init_padding + p.INITIATION_SIZE
-            if len(data) == init_len and p._u32(data, self.obf.init_padding) in self.obf.init_type:
-                self._initiation(data[self.obf.init_padding:], source)
-                continue
+            if len(data) == init_len:
+                msg = self._unprotect(data, self.obf.init_padding, p.INITIATION_SIZE)
+                if p._u32(msg, 0) in self.obf.init_type:
+                    self._initiation(msg, source)
+                    continue
             offset = self.obf.transport_padding
-            if len(data) >= offset + p.TRANSPORT_MIN_SIZE and p._u32(data, offset) in self.obf.transport_type:
-                self._transport(data[offset:], source)
+            if len(data) >= offset + p.TRANSPORT_MIN_SIZE:
+                msg = self._unprotect(data, offset, p.TRANSPORT_HEADER_SIZE)
+                if p._u32(msg, 0) in self.obf.transport_type:
+                    self.transport_sizes.append(len(msg))
+                    self._transport(msg, source)
+
+    def _unprotect(self, datagram, offset, size):
+        """Header protection written out independently of the prober: the nonce is the datagram's first
+        12 bytes and the ChaCha20 keystream covers the first size bytes of the message."""
+        message = datagram[offset:]
+        key = self.obf.header_protection_key
+        if key is None:
+            return message
+        stream = Cipher(algorithms.ChaCha20(key, bytes(4) + datagram[:12]), mode=None).encryptor().update(bytes(size))
+        return bytes(a ^ b for a, b in zip(message, stream)) + message[size:]
+
+    def _protect(self, message, padding, size):
+        prefix = secrets.token_bytes(padding)
+        key = self.obf.header_protection_key
+        if key is None:
+            return prefix + message
+        stream = Cipher(algorithms.ChaCha20(key, bytes(4) + prefix[:12]), mode=None).encryptor().update(bytes(size))
+        return prefix + bytes(a ^ b for a, b in zip(message, stream)) + message[size:]
 
     def _initiation(self, msg, source):
         epub = msg[8:40]
@@ -73,7 +100,7 @@ class Responder(threading.Thread):
         response[60:76] = p.blake2s_mac(p.blake2s_hash(b"mac1----", spub), bytes(response[:60]))
         receive_key, send_key = p.kdf(ck, b"", 2)
         self.sessions[own_index] = (p._u32(msg, 4), send_key, receive_key)
-        self.sock.sendto(secrets.token_bytes(self.obf.response_padding) + bytes(response), source)
+        self.sock.sendto(self._protect(bytes(response), self.obf.response_padding, p.RESPONSE_SIZE), source)
 
     def _transport(self, msg, source):
         session = self.sessions.get(p._u32(msg, 4))
@@ -82,14 +109,14 @@ class Responder(threading.Thread):
         remote_index, send_key, receive_key = session
         counter = struct.unpack_from("<Q", msg, 8)[0]
         plain = p.aead_open(receive_key, counter, msg[16:], None)
-        if not plain:
-            return  # Keepalive or garbage.
+        if not plain or plain[0] == 0:
+            return  # Garbage, or a keepalive: empty, or only content padding.
         self.transport_seen += 1
         assert plain[9] == 17 and plain[16:20] == bytes([10, 2, 0, 1])
         if self.reply_transport:
             reply = struct.pack("<IIQ", self.obf.transport_type.pick(), remote_index, 0) + \
                 p.aead_seal(send_key, 0, b"dns-reply-padded", None)
-            self.sock.sendto(secrets.token_bytes(self.obf.transport_padding) + reply, source)
+            self.sock.sendto(self._protect(reply, self.obf.transport_padding, p.TRANSPORT_HEADER_SIZE), source)
 
 
 AWG_PARAMS = {"Jc": "2", "Jmin": "10", "Jmax": "20", "S1": "15", "S2": "18", "S3": "0", "S4": "7",
@@ -129,6 +156,30 @@ class ProberTest(unittest.TestCase):
         outcome, _ = self.run_probe(p.AwgObfuscation.from_params(AWG_PARAMS))
         self.assertEqual(outcome.kind, p.VERIFIED)
         self.assertEqual(outcome.data_plane, p.DATA_VERIFIED)
+
+    def test_awg2_header_protection_and_content_padding(self):
+        params = dict(AWG_PARAMS, S3="14", S4="16", Headerprotectionkey=base64.b64encode(bytes(range(32))).decode(),
+                      Contentpaddingaddition="32")
+        outcome, responder = self.run_probe(p.AwgObfuscation.from_params(params))
+        self.assertEqual(outcome.kind, p.VERIFIED)
+        self.assertEqual(outcome.data_plane, p.DATA_VERIFIED)
+        # Header + 57 byte DNS query + 32 padding bytes + tag.
+        self.assertEqual(responder.transport_sizes[0], p.TRANSPORT_MIN_SIZE + 57 + 32)
+
+    def test_header_protection_key_formats(self):
+        paddings = {"S1": "12", "S2": "12", "S3": "12", "S4": "12"}
+        raw = bytes(range(32))
+        for value in (raw.hex(), base64.b64encode(raw).decode()):
+            obfuscation = p.AwgObfuscation.from_params(dict(paddings, Headerprotectionkey=value))
+            self.assertEqual(obfuscation.header_protection_key, raw)
+        disabled = p.AwgObfuscation.from_params({"Headerprotectionkey": bytes(32).hex()})
+        self.assertIsNone(disabled.header_protection_key)
+        with self.assertRaises(p.AwgConfigError):
+            p.AwgObfuscation.from_params(dict(paddings, Headerprotectionkey="c2hvcnQ="))
+        with self.assertRaises(p.AwgConfigError):
+            p.AwgObfuscation.from_params(dict(paddings, S4="11", Headerprotectionkey=raw.hex()))
+        with self.assertRaises(p.AwgConfigError):
+            p.AwgObfuscation.from_params({"Contentpaddingaddition": "9-3"})
 
     def test_data_plane_blocked(self):
         outcome, _ = self.run_probe(p.STANDARD_OBFUSCATION, reply_transport=False, timeout_ms=400)

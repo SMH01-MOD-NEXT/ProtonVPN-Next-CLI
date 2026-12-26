@@ -12,6 +12,8 @@ key for the duration of a scan. Proton servers drop initiations from unknown
 keys, so the probe has to use exactly the key of the real tunnel.
 """
 
+import base64
+import binascii
 import errno
 import hashlib
 import hmac
@@ -311,6 +313,9 @@ def open_transport(keys: TransportKeys, message: bytes):
 _MAX_DATAGRAM_SIZE = 65_507
 _MAX_PADDING = 65_000
 _PADDING_MULTIPLE = 16
+_PROTECTION_NONCE_SIZE = 12
+# DefaultUdpWindow in amneziawg-go: the UDP window of a peer that has not carried transport data yet.
+DEFAULT_UDP_WINDOW = 500
 _LETTERS = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _DIGITS = b"0123456789"
 
@@ -425,12 +430,51 @@ class AwgSpecialPacket:
         return None
 
 
+def _protection_keystream(key: bytes, nonce: bytes, size: int) -> bytes:
+    # The IV of this ChaCha20 is the block counter (zero) followed by the 12 byte nonce.
+    return Cipher(algorithms.ChaCha20(key, bytes(4) + nonce), mode=None).encryptor().update(bytes(size))
+
+
+def _xor(data: bytes, keystream: bytes) -> bytes:
+    """data with its first len(keystream) bytes XORed with the keystream."""
+    head = bytes(a ^ b for a, b in zip(data, keystream))
+    return head + data[len(head):]
+
+
+def _parse_protection_key(value: str):
+    """64 hex characters or base64 of 32 bytes; an all-zero key means "disabled", as in amneziawg-go."""
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    key = _decode_hex(trimmed)
+    if key is None:
+        try:
+            key = base64.b64decode(trimmed + "=" * (-len(trimmed) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            key = None
+    if key is None or len(key) != 32:
+        raise AwgConfigError("Invalid header protection key")
+    return key if any(key) else None
+
+
+def _parse_content_padding(value: str):
+    """"x" or "x-y" extra bytes; blank or "0" keeps the standard padding."""
+    if not value.strip():
+        return None
+    try:
+        padding = AwgTypeRange.parse(value, 0)
+    except AwgConfigError:
+        raise AwgConfigError("Invalid content padding addition") from None
+    return None if padding.high == 0 else padding
+
+
 class AwgObfuscation:
     RESPONSE, COOKIE_REPLY, TRANSPORT = "response", "cookie", "transport"
 
     def __init__(self, junk_count=0, junk_min=0, junk_max=0, init_padding=0, response_padding=0,
                  cookie_padding=0, transport_padding=0, init_type=None, response_type=None,
-                 cookie_type=None, transport_type=None, special_packets=()):
+                 cookie_type=None, transport_type=None, special_packets=(), header_protection_key=None,
+                 content_padding=None):
         self.junk_count = junk_count
         self.junk_min = junk_min
         self.junk_max = junk_max
@@ -443,6 +487,8 @@ class AwgObfuscation:
         self.cookie_type = cookie_type or AwgTypeRange(MESSAGE_COOKIE_REPLY, MESSAGE_COOKIE_REPLY)
         self.transport_type = transport_type or AwgTypeRange(MESSAGE_TRANSPORT, MESSAGE_TRANSPORT)
         self.special_packets = list(special_packets)
+        self.header_protection_key = header_protection_key
+        self.content_padding = content_padding
 
     @classmethod
     def from_params(cls, params: dict):
@@ -462,6 +508,9 @@ class AwgObfuscation:
             raise AwgConfigError("Junk packets are larger than a UDP datagram")
         if any(value > _MAX_PADDING for value in paddings):
             raise AwgConfigError("Padding is too large")
+        protection_key = _parse_protection_key(str(params.get("Headerprotectionkey", "") or ""))
+        if protection_key is not None and any(value < _PROTECTION_NONCE_SIZE for value in paddings):
+            raise AwgConfigError(f"Header protection requires S1-S4 of at least {_PROTECTION_NONCE_SIZE}")
         specials = []
         for index in range(1, 6):
             spec = str(params.get(f"I{index}", "") or "")
@@ -478,6 +527,8 @@ class AwgObfuscation:
             cookie_type=AwgTypeRange.parse(params.get("H3"), MESSAGE_COOKIE_REPLY),
             transport_type=AwgTypeRange.parse(params.get("H4"), MESSAGE_TRANSPORT),
             special_packets=specials,
+            header_protection_key=protection_key,
+            content_padding=_parse_content_padding(str(params.get("Contentpaddingaddition", "") or "")),
         )
 
     def initiation_type(self) -> int:
@@ -486,11 +537,25 @@ class AwgObfuscation:
     def transport_message_type(self) -> int:
         return self.transport_type.pick()
 
-    @staticmethod
-    def transport_content_padding(packet_size: int, mtu: int) -> int:
-        last_unit = packet_size % mtu if packet_size > mtu else packet_size
-        padded = (last_unit + _PADDING_MULTIPLE - 1) // _PADDING_MULTIPLE * _PADDING_MULTIPLE
-        return min(padded, mtu) - last_unit
+    def transport_content_padding(self, packet_size: int, mtu: int, udp_window: int) -> int:
+        """Zero bytes the tunnel appends to a payload before sealing it, as the send path of amneziawg-go does:
+        a size from the content padding range that fits the UDP window of the peer (which already includes this
+        packet), or else up to the next multiple of 16 within the MTU."""
+        if self.content_padding is None:
+            last_unit = packet_size % mtu if packet_size > mtu else packet_size
+            padded = (last_unit + _PADDING_MULTIPLE - 1) // _PADDING_MULTIPLE * _PADDING_MULTIPLE
+            return min(padded, mtu) - last_unit
+        datagram = self.transport_padding + TRANSPORT_MIN_SIZE + packet_size
+        if udp_window < datagram:
+            return 0
+        return min(self.content_padding.pick(), udp_window - datagram)
+
+    def udp_window_after_send(self, udp_window: int, packet_size: int) -> int:
+        """The largest datagram of the session so far, counted before content padding."""
+        return max(udp_window, self.transport_padding + TRANSPORT_MIN_SIZE + packet_size)
+
+    def udp_window_after_receive(self, udp_window: int, payload_size: int) -> int:
+        return max(udp_window, self.transport_padding + TRANSPORT_HEADER_SIZE + payload_size)
 
     def decoys(self, unix_seconds: int) -> list:
         result = [packet.build(unix_seconds) for packet in self.special_packets]
@@ -500,25 +565,45 @@ class AwgObfuscation:
         return result
 
     def wrap_initiation(self, message: bytes) -> bytes:
-        return secrets.token_bytes(self.init_padding) + message
+        return self._wrap(message, self.init_padding, len(message))
 
     def wrap_transport(self, message: bytes) -> bytes:
-        return secrets.token_bytes(self.transport_padding) + message
+        return self._wrap(message, self.transport_padding, TRANSPORT_HEADER_SIZE)
+
+    def _wrap(self, message: bytes, padding: int, protected_bytes: int) -> bytes:
+        prefix = secrets.token_bytes(padding)
+        if self.header_protection_key is not None:
+            # Security: header protection hides the WireGuard header from DPI; the nonce is the start of
+            # the random padding, exactly as in amneziawg-go.
+            keystream = _protection_keystream(
+                self.header_protection_key, prefix[:_PROTECTION_NONCE_SIZE], protected_bytes)
+            message = _xor(message, keystream)
+        return prefix + message
 
     def unwrap(self, datagram: bytes):
-        """(kind, message) for a datagram that looks like an AmneziaWG reply, else None."""
+        """(kind, message) for a datagram that looks like an AmneziaWG reply, else None.
+
+        Padding and header protection are removed from the returned message."""
         length = len(datagram)
+        keystream = b""
+        if self.header_protection_key is not None:
+            if length < _PROTECTION_NONCE_SIZE:
+                return None
+            keystream = _protection_keystream(
+                self.header_protection_key, datagram[:_PROTECTION_NONCE_SIZE], RESPONSE_SIZE)
 
-        def type_at(offset):
-            return _u32(datagram, offset) if length >= offset + 4 else -1
+        def matches(offset, message_type):
+            if length < offset + 4:
+                return False
+            return _u32(_xor(datagram[offset:offset + 4], keystream[:4]), 0) in message_type
 
-        if length == self.response_padding + RESPONSE_SIZE and type_at(self.response_padding) in self.response_type:
-            return self.RESPONSE, datagram[self.response_padding:]
-        if length == self.cookie_padding + COOKIE_REPLY_SIZE and type_at(self.cookie_padding) in self.cookie_type:
-            return self.COOKIE_REPLY, datagram[self.cookie_padding:]
+        if length == self.response_padding + RESPONSE_SIZE and matches(self.response_padding, self.response_type):
+            return self.RESPONSE, _xor(datagram[self.response_padding:], keystream)
+        if length == self.cookie_padding + COOKIE_REPLY_SIZE and matches(self.cookie_padding, self.cookie_type):
+            return self.COOKIE_REPLY, _xor(datagram[self.cookie_padding:], keystream[:COOKIE_REPLY_SIZE])
         if length >= self.transport_padding + TRANSPORT_MIN_SIZE and \
-                type_at(self.transport_padding) in self.transport_type:
-            return self.TRANSPORT, datagram[self.transport_padding:]
+                matches(self.transport_padding, self.transport_type):
+            return self.TRANSPORT, _xor(datagram[self.transport_padding:], keystream[:TRANSPORT_HEADER_SIZE])
         return None
 
 
@@ -822,11 +907,14 @@ class _ProbeRun:
     def _exchange(self, session: TransportKeys, port: int) -> bool:
         """Sends DNS queries through the session; any authenticated, non-empty reply proves data flow."""
         tunnel_address, dns_address = self.config.data_check
+        obfuscation = self.config.obfuscation
         counter = 0
+        window = DEFAULT_UDP_WINDOW
         for _ in range(self.config.attempts):
             packet = build_ipv4_dns_query(socket.inet_aton(tunnel_address), socket.inet_aton(dns_address),
                                           40_000 + secrets.randbelow(20_000), secrets.randbelow(0x10000))
-            self._send(self._transport_datagram(session, counter, packet), port)
+            window = obfuscation.udp_window_after_send(window, len(packet))
+            self._send(self._transport_datagram(session, counter, packet, window), port)
             counter += 1
             deadline = time.monotonic() + self.timeout
             while self._receive(deadline):
@@ -834,23 +922,27 @@ class _ProbeRun:
                 if reply is None or reply[0] != AwgObfuscation.TRANSPORT:
                     continue
                 payload = open_transport(session, reply[1])
+                if payload is None:
+                    continue
+                window = obfuscation.udp_window_after_receive(window, len(payload))
                 if payload:
-                    self._send_keepalive(session, counter, port)
+                    self._send_keepalive(session, counter, port, window)
                     return True
         return False
 
-    def _send_keepalive(self, session, counter, port):
+    def _send_keepalive(self, session, counter, port, window):
         """Acknowledges the reply like wireguard-go's passive keepalive, so the server does not
         keep retrying handshakes towards the closed probe socket for 90 seconds."""
         try:
-            self._send(self._transport_datagram(session, counter, b""), port)
+            window = self.config.obfuscation.udp_window_after_send(window, 0)
+            self._send(self._transport_datagram(session, counter, b"", window), port)
         except OSError:
             pass  # Best effort: the data plane has already been verified.
 
-    def _transport_datagram(self, session, counter, packet):
+    def _transport_datagram(self, session, counter, packet, window):
         obfuscation = self.config.obfuscation
         message = seal_transport(session, counter, obfuscation.transport_message_type(), packet,
-                                 obfuscation.transport_content_padding(len(packet), self.config.mtu))
+                                 obfuscation.transport_content_padding(len(packet), self.config.mtu, window))
         return obfuscation.wrap_transport(message)
 
     def _fresh_handshake(self, port):
