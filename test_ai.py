@@ -401,8 +401,9 @@ class PlanTest(AiTestCase):
         self.log_in()
         plan = self.plan({"action": "set_certificate_type", "type": "extended"})
         self.assertEqual(["/api/settings", "/api/cert/register"], [s["path"] for s in plan["steps"]])
-        self.assertEqual({"locale": "ru_RU"},
-                         self.plan({"action": "refresh_servers"}, locale="ru_RU")["steps"][0]["body"])
+        steps = self.plan({"action": "refresh_servers"}, locale="ru_RU")["steps"]
+        self.assertEqual(["/api/servers/fetch", "/api/servers/loads"], [s["path"] for s in steps])
+        self.assertEqual({"locale": "ru_RU"}, steps[0]["body"])
 
 
 class RouteTest(AiTestCase):

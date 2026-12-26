@@ -432,6 +432,8 @@ def plan_action(db, item: Dict[str, Any], locale: str = "", awg_config_name: str
     elif action == "refresh_servers":
         _require_session(db)
         plan.post("/api/servers/fetch", {"locale": locale} if locale else {})
+        # Android refreshes the list together with the loads.
+        plan.post("/api/servers/loads")
     elif action == "refresh_certificate":
         _require_session(db)
         plan.post("/api/cert/register")
