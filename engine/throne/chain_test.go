@@ -320,3 +320,27 @@ func TestChainConfig(t *testing.T) {
 		t.Errorf("bad hop error: %v", err)
 	}
 }
+
+func TestChainEndpointKeepsAmneziaWGWhenAsked(t *testing.T) {
+	vmess := "vmess://" + testUUID + "@v.example.com:443?type=ws&path=%2Fws&security=tls&sni=v.example.com"
+	opts := engineOptions{InterfaceName: "pvpn0", Address: "10.2.0.2/32", MTU: 1280}
+
+	setup, err := buildEngineSetup(chainTunnelConfig(vmess)+"EndpointObfuscation = true\n", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := boxmain.Check(setup.Box); err != nil {
+		t.Fatalf("sing-box rejects the chain: %v\n%s", err, setup.Box)
+	}
+	var box struct {
+		Endpoints []map[string]any `json:"endpoints"`
+	}
+	if err := json.Unmarshal(setup.Box, &box); err != nil {
+		t.Fatal(err)
+	}
+	proton := box.Endpoints[0]
+	awg, _ := proton["amnezia_wg"].(map[string]any)
+	if proton["detour"] != "proxy-1" || awg["jc"] != 4.0 {
+		t.Errorf("Proton endpoint: detour %v, amnezia %v", proton["detour"], proton["amnezia_wg"])
+	}
+}

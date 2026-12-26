@@ -68,6 +68,8 @@ type tunnelConfig struct {
 	Chain []string
 	// ChainOverrides maps a hop host name to the address the CLI resolved.
 	ChainOverrides map[string]string
+	// ChainEndpointAWG keeps AmneziaWG on the Proton endpoint behind the chain.
+	ChainEndpointAWG bool
 	// Split holds the [SplitTunnel] domain rules.
 	Split splitConfig
 }
@@ -471,6 +473,8 @@ func buildEngineSetup(config string, opts engineOptions) (*engineSetup, error) {
 // proxy> or Override = host=ip[,ip].
 func (cfg *tunnelConfig) addChainLine(key, value string) error {
 	switch key {
+	case "endpointobfuscation":
+		cfg.ChainEndpointAWG = truthy(value)
 	case "hop":
 		source, err := decodeChainValue(value)
 		if err != nil {

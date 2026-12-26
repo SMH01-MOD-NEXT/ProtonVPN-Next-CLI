@@ -276,8 +276,9 @@ func buildChainParts(hops []*proxyHop, overrides map[string]string) (*chainParts
 }
 
 // applyChain hooks the chain into the options buildOptions made: the Proton
-// endpoint dials through proxy-1. AmneziaWG obfuscation is left off, as on
-// Android, because the proxies already hide the WireGuard traffic.
+// endpoint dials through proxy-1. AmneziaWG obfuscation is left off unless the
+// user asked for it, as on Android, because the proxies already hide the
+// WireGuard traffic.
 func applyChain(options map[string]any, cfg *tunnelConfig) (string, error) {
 	if len(cfg.Chain) == 0 {
 		return "", nil
@@ -295,7 +296,9 @@ func applyChain(options map[string]any, cfg *tunnelConfig) (string, error) {
 		return "", errors.New("no WireGuard endpoint to chain")
 	}
 	endpoints[0]["detour"] = chainTag(0)
-	delete(endpoints[0], "amnezia_wg")
+	if !cfg.ChainEndpointAWG {
+		delete(endpoints[0], "amnezia_wg")
+	}
 	options["endpoints"] = append(endpoints, parts.Endpoints...)
 	if len(parts.Outbounds) > 0 {
 		// Keep the split tunneling direct outbound next to the chain's.
