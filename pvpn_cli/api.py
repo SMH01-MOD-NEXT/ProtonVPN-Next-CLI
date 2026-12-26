@@ -1332,6 +1332,8 @@ ANDROID_PARITY_DEFAULTS = {
     # Encrypted DNS (DnsSettingsScreen.kt); doh.py reads both.
     "dns_provider_id": "",
     "dns_dot_fallback": "true",
+    # Whether the endpoint behind a proxy chain stays plain WireGuard.
+    "proxy_chain_ignore_awg": "true",
     # Connection behaviour of the balanced and aggressive verification modes.
     **connection_health.BEHAVIOR_DEFAULTS,
     # Error Reporting toggles (ErrorReportingScreen.kt).
@@ -1575,6 +1577,15 @@ def _split_payload():
         "capabilities": split_manager.capabilities(),
         "status": status,
     }
+
+
+@app.route("/api/settings/proxy-chain/awg", methods=["GET", "POST"])
+def proxy_chain_awg_settings():
+    from pvpn_cli import chain_awg
+    db = Database()
+    if request.method == "POST" and not chain_awg.save(db, request.get_json(silent=True)):
+        return jsonify({"success": False, "error": "Invalid AmneziaWG settings"}), 400
+    return jsonify({"success": True, "awg": chain_awg.load(db)})
 
 
 @app.route("/api/settings/proxy-chain", methods=["GET"])

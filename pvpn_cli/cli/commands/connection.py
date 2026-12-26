@@ -243,12 +243,22 @@ def _connect(server_name: str, awg_str: str, port=None):
                     final_awg_str = cfg["params"]
                     print(f"-> Using AWG Config: {Colors.OKCYAN}{cfg['name']}{Colors.ENDC}")
 
-    if final_awg_str and not awg_str:
+    # Behind a proxy chain the endpoint takes its own AmneziaWG copy (AmneziaVpnManager.kt), whatever the
+    # direct mode or a profile asks for.
+    from pvpn_cli import chain_awg
+    chain_endpoint_awg = chain_awg.endpoint_uses_awg(db)
+    if chain_endpoint_awg:
+        final_awg_str = chain_awg.load(db)["params"]
+        print("-> Using the AmneziaWG parameters of the proxy chain endpoint")
+    elif final_awg_str and not awg_str:
         print(f"-> Using stored AWG parameters: {final_awg_str}")
     elif awg_str:
         print(f"-> Using manually provided AWG parameters: {awg_str}")
 
     awg_params = parse_awg_string(final_awg_str) if final_awg_str else {}
+    # Each value becomes a line of the engine configuration and must not be able to add another one.
+    awg_params = {k: v for k, v in awg_params.items() if k.isprintable() and v.isprintable()}
+    keepalive = awg_params.pop("Persistentkeepalive", "") or "25"
     
     config_lines = [
         "[Interface]",
@@ -291,7 +301,7 @@ def _connect(server_name: str, awg_str: str, port=None):
         f"PublicKey = {public_key}",
         f"Endpoint = {entry_ip}:{int(port) if port is not None and int(port) > 0 else (51820 if port is not None else int(db.get_setting('vpn_port', '0') or 0) or 51820)}",
         "AllowedIPs = 0.0.0.0/0",
-        "PersistentKeepalive = 25"
+        f"PersistentKeepalive = {keepalive}"
     ])
     
     config = "\n".join(config_lines) + "\n"
@@ -333,6 +343,8 @@ def _connect(server_name: str, awg_str: str, port=None):
             print(f"[ERROR] Proxy chain: {exc}")
             sys.exit(1)
         config += chain_section
+        if chain_endpoint_awg:
+            config += "EndpointObfuscation = true\n"
         names = " -> ".join(hop.get("name") or hop.get("server", "?") for hop in chain_hops)
         print(f"-> Proxy chain: Proton -> {names} (direct to {route_ip})")
 
