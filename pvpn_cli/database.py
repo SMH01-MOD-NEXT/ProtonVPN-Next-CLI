@@ -271,6 +271,18 @@ class Database:
             conn.execute("DELETE FROM sessions WHERE id = 1")
             conn.commit()
 
+    def factory_reset(self):
+        """Delete everything the app stored and recreate the defaults."""
+        with self._get_connection() as conn:
+            # Security: tokens and keys must not linger in free pages of the file.
+            conn.execute("PRAGMA secure_delete = ON")
+            tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+                      if not row[0].startswith("sqlite_")]
+            for table in tables:
+                conn.execute(f'DELETE FROM "{table}"')
+            conn.commit()
+        self._init_db()
+
     def update_certificate(self, wg_private_key: str, wg_certificate: str, expires_at: int, refresh_at: int = 0):
         with self._get_connection() as conn:
             cursor = conn.cursor()

@@ -23,6 +23,7 @@ from pvpn_cli.ai import routes as ai_routes
 from pvpn_cli import backup
 from pvpn_cli import connection_health
 from pvpn_cli import country_spoof
+from pvpn_cli import debug_routes
 from pvpn_cli import netshield
 from pvpn_cli import ip_lookup
 from pvpn_cli import ip_rotation
@@ -42,6 +43,8 @@ app = Flask(__name__)
 CORS(app)
 
 global_api_token = None
+# Set by --debug, which only a development build of the GUI passes.
+global_debug_mode = False
 
 @app.errorhandler(Exception)
 def handle_unhandled_error(e):
@@ -2436,9 +2439,24 @@ def server_scan_stop():
     return jsonify({"success": True, "state": manager.state()})
 
 
+def forget_cached_state():
+    """Drop what was derived from data the Debug screen has just replaced."""
+    with last_status_cache["lock"]:
+        last_status_cache["data"] = None
+    reload_telemetry_consent()
+    location_wakeup.set()
+    notify_status_change()
+
+
+app.register_blueprint(debug_routes.create_blueprint(
+    lambda: global_debug_mode and bool(global_api_token),
+    connection_operation_lock, lambda: tunnel_is_active(), forget_cached_state))
+
+
 def run_api_server(port=34115, debug=False, api_token=None):
-    global global_api_token
+    global global_api_token, global_debug_mode
     global_api_token = api_token
+    global_debug_mode = bool(debug)
     reload_telemetry_consent()
     import logging
     log = logging.getLogger('werkzeug')

@@ -269,6 +269,18 @@ class ProtonAuthApi:
         # We will handle the exact code in the caller
         return data
 
+    def get_available_domains(self):
+        """The domains offered for Proton addresses, asked for with the session if there is one."""
+        headers = self.headers.copy()
+        session = self.db.get_session()
+        if session and session.get("access_token"):
+            headers["Authorization"] = f"Bearer {session['access_token']}"
+            headers["x-pm-uid"] = session["uid"]
+        data = self._get(f"{self.BASE_URL}/core/v4/domains/available?Type=login", headers)
+        if data.get("Code") != 1000:
+            raise Exception(f"Failed to get available domains: Code {data.get('Code')}")
+        return data.get("Domains", [])
+
     def verify_2fa(self, two_factor_code: str, session_id: str, temp_token: str, captcha_token: str = None) -> Dict[str, Any]:
         url = f"{self.BASE_URL}/auth/v4/2fa"
         headers = self.headers.copy()

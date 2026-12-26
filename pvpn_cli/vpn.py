@@ -109,9 +109,13 @@ class ProtonVpnApi:
             return None
 
     def get_max_tier(self) -> int:
+        return self.fetch_max_tier() or 0
+
+    def fetch_max_tier(self) -> Optional[int]:
+        """The account's tier, or None without a session or when the API cannot be asked."""
         session = self.db.get_session()
         if not session or not session.get("access_token"):
-            return 0
+            return None
 
         url = f"{self.BASE_URL}/vpn/v2"
         headers = {
@@ -126,9 +130,9 @@ class ProtonVpnApi:
         try:
             with api_bypass.urlopen(req, timeout=3) as response:
                 data = json.loads(response.read().decode('utf-8'))
-                return data.get("VPN", {}).get("MaxTier", 0)
+                return data.get("VPN", {}).get("MaxTier")
         except Exception:
-            return 0
+            return None
 
     def fetch_locale(self, locale: str) -> Dict[str, Any]:
         session = self.db.get_session()
