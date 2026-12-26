@@ -295,20 +295,42 @@ func (s *wgSpec) setAWG(key, value string) bool {
 		s.AWG[key] = strings.TrimSpace(value)
 		return true
 	}
-	jsonKey, ok := awgExtraKeys[key]
+	jsonKey, option, ok := awgExtraOption(key, value)
 	if !ok {
 		return false
 	}
 	if s.AWGExtra == nil {
 		s.AWGExtra = map[string]any{}
 	}
+	s.AWGExtra[jsonKey] = option
+	return true
+}
+
+// awgExtraOption converts an AmneziaWG 2 setting to its amnezia_wg option.
+func awgExtraOption(key, value string) (string, any, bool) {
+	jsonKey, ok := awgExtraKeys[key]
+	if !ok {
+		return "", nil, false
+	}
 	switch jsonKey {
 	case "random_trailers", "disable_cookies":
-		s.AWGExtra[jsonKey] = truthy(value)
-	default:
-		s.AWGExtra[jsonKey] = strings.TrimSpace(value)
+		return jsonKey, truthy(value), true
 	}
-	return true
+	return jsonKey, strings.TrimSpace(value), true
+}
+
+// withAWGExtra adds the AmneziaWG 2 options to the classic ones.
+func withAWGExtra(options, extra map[string]any) map[string]any {
+	if len(extra) == 0 {
+		return options
+	}
+	if options == nil {
+		options = map[string]any{}
+	}
+	for key, value := range extra {
+		options[key] = value
+	}
+	return options
 }
 
 func (s *wgSpec) hop(source string) (*proxyHop, error) {
@@ -363,14 +385,7 @@ func (s *wgSpec) hop(source string) (*proxyHop, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(s.AWGExtra) > 0 {
-		if amnezia == nil {
-			amnezia = map[string]any{}
-		}
-		for k, v := range s.AWGExtra {
-			amnezia[k] = v
-		}
-	}
+	amnezia = withAWGExtra(amnezia, s.AWGExtra)
 	if amnezia != nil {
 		endpoint["amnezia_wg"] = amnezia
 		protocol = "amneziawg"

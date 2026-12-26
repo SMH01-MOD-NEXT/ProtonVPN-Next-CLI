@@ -6,12 +6,14 @@ package main
 // exactly what buildEngineConfig produces from a CLI config.
 
 import (
+	"cmp"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,15 +78,40 @@ var testAWG = map[string]string{
 
 func awgJSON(t *testing.T, params map[string]string) map[string]any {
 	t.Helper()
-	lower := map[string]string{}
+	lower, extra := map[string]string{}, map[string]any{}
 	for k, v := range params {
-		lower[strings.ToLower(k)] = v
+		key := normalizeKeyName(k)
+		if jsonKey, option, ok := awgExtraOption(key, v); ok {
+			extra[jsonKey] = option
+			continue
+		}
+		lower[key] = v
 	}
 	out, err := amneziaOptions(lower)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	return withAWGExtra(out, extra)
+}
+
+// testAWG2 adds the AmneziaWG 2 settings, spelled as the CLI writes them.
+// Header protection needs at least 12 bytes of padding on every packet type.
+func testAWG2(t *testing.T) map[string]string {
+	t.Helper()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	params := maps.Clone(testAWG)
+	maps.Copy(params, map[string]string{
+		"S3": "16", "S4": "14",
+		"Headerprotectionkey":    base64.StdEncoding.EncodeToString(key),
+		"Contentpaddingaddition": "1-16",
+		"Rekeyaftertime":         "100-140", "Rekeytimeout": "5", "Rejectaftertime": "180",
+		"Keepalivetimeout": "10", "Maxhandshakeattempts": "18",
+		"PersistentKeepalive": "20-30",
+	})
+	return params
 }
 
 func startServer(t *testing.T, serverKey, clientKey wgKey, port int, params map[string]string) {
@@ -139,7 +166,14 @@ func clientConfig(t *testing.T, serverKey, clientKey wgKey, serverPort, proxyPor
 	for _, key := range []string{"Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"} {
 		fmt.Fprintf(&ini, "%s = %s\n", key, params[key])
 	}
-	fmt.Fprintf(&ini, "\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", serverKey.public, serverPort)
+	for _, key := range []string{"Headerprotectionkey", "Contentpaddingaddition", "Rekeyaftertime", "Rekeytimeout",
+		"Rejectaftertime", "Keepalivetimeout", "Maxhandshakeattempts"} {
+		if params[key] != "" {
+			fmt.Fprintf(&ini, "%s = %s\n", key, params[key])
+		}
+	}
+	fmt.Fprintf(&ini, "\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = %s\n",
+		serverKey.public, serverPort, cmp.Or(params["PersistentKeepalive"], "25"))
 
 	cfg, err := parseTunnelConfig(ini.String())
 	if err != nil {
@@ -273,6 +307,44 @@ func TestE2EMismatchedAWGParamsFail(t *testing.T) {
 
 	if body, err := fetch(proxyPort, target, 6*time.Second); err == nil {
 		t.Fatalf("request succeeded with mismatched H1: %q", body)
+	}
+}
+
+func TestE2EAmneziaWG2Tunnel(t *testing.T) {
+	serverKey, clientKey := newKey(t), newKey(t)
+	serverPort, proxyPort := freePort(t, "udp"), freePort(t, "tcp")
+	target := startTarget(t)
+	params := testAWG2(t)
+
+	startServer(t, serverKey, clientKey, serverPort, params)
+	client := &engine{}
+	if err := client.Start(&engineSetup{Box: clientConfig(t, serverKey, clientKey, serverPort, proxyPort, params)}); err != nil {
+		t.Fatalf("client start: %v", err)
+	}
+	defer client.Stop()
+
+	if body, err := fetch(proxyPort, target, 15*time.Second); err != nil || body != "through-the-tunnel" {
+		t.Fatalf("request through the AWG 2 tunnel failed: %q, %v", body, err)
+	}
+}
+
+// A different header protection key must break the handshake, which proves the
+// key from the ini is really used.
+func TestE2EMismatchedHeaderProtectionKeyFails(t *testing.T) {
+	serverKey, clientKey := newKey(t), newKey(t)
+	serverPort, proxyPort := freePort(t, "udp"), freePort(t, "tcp")
+	target := startTarget(t)
+	serverParams, clientParams := testAWG2(t), testAWG2(t)
+
+	startServer(t, serverKey, clientKey, serverPort, serverParams)
+	client := &engine{}
+	if err := client.Start(&engineSetup{Box: clientConfig(t, serverKey, clientKey, serverPort, proxyPort, clientParams)}); err != nil {
+		t.Fatalf("client start: %v", err)
+	}
+	defer client.Stop()
+
+	if body, err := fetch(proxyPort, target, 6*time.Second); err == nil {
+		t.Fatalf("request succeeded with a different header protection key: %q", body)
 	}
 }
 

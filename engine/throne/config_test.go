@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -143,6 +144,36 @@ func TestOutputAcceptedBySingBox(t *testing.T) {
 	if len(wg.Peers) != 1 || wg.Peers[0].Port != 51820 {
 		t.Fatalf("peer parsed wrong: %+v", wg.Peers)
 	}
+}
+
+// The CLI writes the keys of the stored parameter string capitalized.
+func TestCLIConfigWithAWG2Settings(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	config := strings.NewReplacer(
+		"H4 = 4\n", "H4 = 4\nHeaderprotectionkey = "+key+"\nContentpaddingaddition = 10-20\nRekeyaftertime = 100-140\n"+
+			"Rekeytimeout = 5\nRejectaftertime = 180\nKeepalivetimeout = 10\nMaxhandshakeattempts = 18\n",
+		"PersistentKeepalive = 25", "PersistentKeepalive = 20-30",
+	).Replace(cliConfig)
+	out := buildMap(t, config)
+
+	endpoint := firstOf(t, out, "endpoints")
+	awg := endpoint["amnezia_wg"].(map[string]any)
+	for name, want := range map[string]any{
+		"jc": 3.0, "header_protection_key": key, "content_padding_addition": "10-20", "rekey_after_time": "100-140",
+		"rekey_timeout": "5", "reject_after_time": "180", "keepalive_timeout": "10", "max_handshake_attempts": "18",
+	} {
+		if awg[name] != want {
+			t.Errorf("amnezia_wg.%s = %v, want %v", name, awg[name], want)
+		}
+	}
+	if peer := firstOf(t, endpoint, "peers"); peer["persistent_keepalive_interval"] != "20-30" {
+		t.Errorf("keepalive range lost: %v", peer)
+	}
+	content, err := buildEngineConfig(config, testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parseWithSingBox(t, content)
 }
 
 func TestPlainWireGuardHasNoAmnezia(t *testing.T) {

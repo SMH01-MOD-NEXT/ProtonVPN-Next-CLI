@@ -70,6 +70,8 @@ type tunnelConfig struct {
 	ChainOverrides map[string]string
 	// ChainEndpointAWG keeps AmneziaWG on the Proton endpoint behind the chain.
 	ChainEndpointAWG bool
+	// AWGExtra holds the AmneziaWG 2 options of [Interface].
+	AWGExtra map[string]any
 	// Split holds the [SplitTunnel] domain rules.
 	Split splitConfig
 }
@@ -200,6 +202,13 @@ func parseTunnelConfig(config string) (*tunnelConfig, error) {
 			case isAWGKey(key):
 				if value != "" {
 					cfg.AWG[key] = value
+				}
+			case value != "":
+				if jsonKey, option, ok := awgExtraOption(normalizeKeyName(key), value); ok {
+					if cfg.AWGExtra == nil {
+						cfg.AWGExtra = map[string]any{}
+					}
+					cfg.AWGExtra[jsonKey] = option
 				}
 			}
 			continue
@@ -357,7 +366,7 @@ func buildOptions(cfg *tunnelConfig, opts engineOptions) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
-	if awg != nil {
+	if awg = withAWGExtra(awg, cfg.AWGExtra); awg != nil {
 		endpoint["amnezia_wg"] = awg
 	}
 
