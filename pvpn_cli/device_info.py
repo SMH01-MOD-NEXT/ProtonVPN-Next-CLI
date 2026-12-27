@@ -31,7 +31,9 @@ class DeviceInfoProvider:
         # Matches logic in Kotlin DeviceInfoProvider
         cap_manufacturer = self.manufacturer.capitalize()
         device_name = f"{cap_manufacturer} {self.model}"
-        return f"PVPN/{self.SPOOFED_APP_VERSION} (Android {self.android_version}; {device_name})"
+        # Wire value, not branding: Proton matches it against x-pm-appversion, so it
+        # must stay identical to the Android app. Never rename it with the project.
+        return f"ProtonVPN/{self.SPOOFED_APP_VERSION} (Android {self.android_version}; {device_name})"
 
     def build_challenge_payload(self) -> Dict[str, Any]:
         """

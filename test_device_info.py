@@ -3,6 +3,7 @@ import unittest
 import uuid
 from unittest import mock
 
+from pvpn_cli.auth import ProtonAuthApi
 from pvpn_cli.cli.commands import auth as auth_commands
 from pvpn_cli.device_info import DeviceInfoProvider
 
@@ -20,8 +21,15 @@ class MainProfileTest(unittest.TestCase):
     def test_user_agent(self):
         self.assertEqual(
             self.provider.get_spoofed_user_agent(),
-            f"PVPN/{VERSION} (Android 17; Samsung SM-S921U)",
+            f"ProtonVPN/{VERSION} (Android 17; Samsung SM-S921U)",
         )
+
+    def test_login_requests_send_the_android_identity(self):
+        """A project rename once changed the User-Agent the Proton API receives."""
+        with mock.patch("pvpn_cli.auth.Database"):
+            headers = ProtonAuthApi().headers
+        self.assertTrue(headers["User-Agent"].startswith(f"ProtonVPN/{VERSION} "))
+        self.assertEqual(headers["x-pm-appversion"], f"android-vpn@{VERSION}-dev+play")
 
     def test_challenge_payload(self):
         challenge = challenge_of(self.provider)
@@ -57,7 +65,7 @@ class EmulatorProfileTest(unittest.TestCase):
         api.login_guest.assert_called_once_with()
         self.assertEqual(
             api.headers["User-Agent"],
-            f"PVPN/{VERSION} (Android 16; Google sdk_gphone64_x86_64)",
+            f"ProtonVPN/{VERSION} (Android 16; Google sdk_gphone64_x86_64)",
         )
         self.assertEqual(
             challenge_of(api.device_info),
