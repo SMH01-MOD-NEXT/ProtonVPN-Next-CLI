@@ -102,9 +102,14 @@ status_state = {
     # Server a connect is working on, so the GUI can show it before the CLI
     # stores active_server_name (Quick Connect resolves it only here).
     "connecting_server": "",
+    # Database.get_data_revisions(), as last seen by data_watcher.
+    "data_revisions": {},
     "subscribers": [],
     "lock": threading.Lock()
 }
+
+# How often the database is checked for writes made by another process.
+DATA_WATCH_SECONDS = 1.0
 
 # Connect/disconnect are serialized independently from the display state. The
 # display state may be reconstructed from disk after a GUI restart, so it must
@@ -623,6 +628,29 @@ def notify_status_change():
         for q in status_state["subscribers"]:
             q.set()
 
+def publish_data_changes(db):
+    """Wake the GUI when stored data changed. Returns True when it did.
+
+    A CLI command run in a terminal (guest, fetch-servers, register-cert, ...) is a separate
+    process: it cannot call notify_status_change(), it only leaves its writes behind.
+    """
+    revisions = db.get_data_revisions()
+    if revisions == status_state["data_revisions"]:
+        return False
+    status_state["data_revisions"] = revisions
+    notify_status_change()
+    return True
+
+def data_watcher():
+    """Background thread: report database changes to the event stream."""
+    db = Database()
+    while True:
+        try:
+            publish_data_changes(db)
+        except Exception as e:
+            print(f"[WARNING] Data watcher: {e}", flush=True)
+        time.sleep(DATA_WATCH_SECONDS)
+
 def traffic_tracker():
     """Background thread in API process to track real-time traffic."""
     import psutil
@@ -743,6 +771,7 @@ def get_current_status_dict():
 
         status_data = {
             "logged_in": logged_in,
+            "data_revisions": status_state["data_revisions"],
             "bypass": api_bypass.status_value(db),
             "bypass_enabled": api_bypass.is_enabled(db),
             "active_server": db.get_setting("active_server_name", ""),
@@ -2556,6 +2585,9 @@ def run_api_server(port=34115, debug=False, api_token=None):
     # Start status watcher
     watcher = threading.Thread(target=status_watcher, daemon=True)
     watcher.start()
+
+    # Pick up writes by CLI commands run next to the GUI
+    threading.Thread(target=data_watcher, daemon=True).start()
 
     # Start handshake verification watcher
     verifier = threading.Thread(target=handshake_watcher, daemon=True)

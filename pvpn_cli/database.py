@@ -1,7 +1,9 @@
+import hashlib
 import sqlite3
 import os
 import json
 import platform
+from contextlib import closing
 from typing import Dict, Any, List, Optional
 
 class Database:
@@ -181,6 +183,29 @@ class Database:
                 """, (name, params, junk))
 
             conn.commit()
+
+    def get_data_revisions(self) -> Dict[str, str]:
+        """One digest per group of stored data, so writes made by another process can be noticed.
+
+        Security: the digests leave the API with the status payload, so session tokens and the
+        WireGuard key are not part of them. Tokens also rotate on their own, which is no change.
+        """
+        queries = {
+            "session": "SELECT uid, user_id, wg_private_key IS NOT NULL, cert_expires_at, cert_refresh_at"
+                       " FROM sessions WHERE id = 1",
+            # Summed inside SQLite: this runs every second and the list can hold thousands of rows.
+            "servers": "SELECT COUNT(*), TOTAL(rowid), TOTAL(load * (rowid % 251 + 1)), TOTAL(tier),"
+                       " TOTAL(LENGTH(city) + UNICODE(city)) FROM servers",
+            "settings": "SELECT key, value FROM settings ORDER BY key",
+            "recents": "SELECT id, last_connected FROM recent_connections ORDER BY id",
+            "profiles": "SELECT * FROM profiles ORDER BY id",
+        }
+        # Closed explicitly: `with conn` only ends the transaction, and this is read in a loop.
+        with closing(self._get_connection()) as conn:
+            return {
+                group: hashlib.sha256(repr(conn.execute(query).fetchall()).encode()).hexdigest()[:16]
+                for group, query in queries.items()
+            }
 
     def set_setting(self, key: str, value: str):
         with self._get_connection() as conn:
